@@ -45,7 +45,10 @@
       <label>Client (optional) <input id="client" placeholder="any"></label>
       <label>Project (optional) <input id="project" placeholder="any"></label>
     </div>
-    <label>Category (optional) <input id="category" placeholder="e.g. Travel"></label>
+    <div class="row2">
+      <label>Category (optional) <input id="category" placeholder="e.g. Travel"></label>
+      <label>Tag (optional) <input id="tag" placeholder="e.g. Conference"></label>
+    </div>
     <label>Note to your client (optional) <textarea id="note" rows="2" placeholder="e.g. Need this by March 1 for your return"></textarea></label>
   </form>
 
@@ -62,7 +65,7 @@
 </main>
 <script>
 const $ = s => document.querySelector(s);
-const ids = ['from_name', 'period', 'from', 'to', 'type', 'group', 'client', 'project', 'category', 'note'];
+const ids = ['from_name', 'period', 'from', 'to', 'type', 'group', 'client', 'project', 'category', 'tag', 'note'];
 const base = location.href.split('#')[0].split('?')[0].replace(/request\.html$/, '');
 function build() {
   $('#custom').hidden = $('#period').value !== 'custom';

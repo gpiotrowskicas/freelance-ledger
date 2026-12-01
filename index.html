@@ -13,36 +13,101 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="stylesheet" href="styles.css">
 </head>
-<body>
+<body class="booting">
+
+<!-- ============ SIGN-IN / SETUP SCREENS ============ -->
+<div class="gate" id="gateLoading"><div class="spinner"></div></div>
+
+<div class="gate" id="gateSetup" hidden>
+  <div class="gate-card">
+    <img src="icon.svg" alt="" class="gate-logo">
+    <h1>Almost ready</h1>
+    <p class="muted">This app needs its Firebase and Google Maps keys added to <code>config.js</code> before anyone can sign in. See SETUP.md.</p>
+  </div>
+</div>
+
+<div class="gate" id="gateAuth" hidden>
+  <form class="gate-card" id="authForm" novalidate>
+    <img src="icon.svg" alt="" class="gate-logo">
+    <h1 id="authTitle">Sign in</h1>
+    <p class="muted" id="authSub">Track 1099 income, expenses and mileage, and share them with your accountant.</p>
+    <label>Email <input id="authEmail" type="email" autocomplete="email" required></label>
+    <label>Password <input id="authPass" type="password" autocomplete="current-password" minlength="6" required></label>
+    <p class="form-error" id="authError" hidden></p>
+    <button class="btn primary full" type="submit" id="authSubmit">Sign in</button>
+    <div class="gate-links">
+      <button type="button" class="link" id="authToggle">New here? Create an account</button>
+      <button type="button" class="link" id="authForgot">Forgot password?</button>
+    </div>
+  </form>
+</div>
+
+<div class="gate" id="gateRole" hidden>
+  <form class="gate-card" id="roleForm" novalidate>
+    <h1>Welcome!</h1>
+    <p class="muted">How will you use Freelance Ledger?</p>
+    <div class="role-pick">
+      <label class="role-opt"><input type="radio" name="role" value="freelancer" checked><span><strong>I'm a freelancer</strong><small>Log my income, expenses and trips</small></span></label>
+      <label class="role-opt"><input type="radio" name="role" value="accountant"><span><strong>I'm an accountant</strong><small>Review and approve my clients' expenses</small></span></label>
+    </div>
+    <label>Your name <input id="roleName" autocomplete="name" required></label>
+    <label id="roleBizWrap">Business name (optional) <input id="roleBiz" autocomplete="organization"></label>
+    <button class="btn primary full" type="submit">Continue</button>
+  </form>
+</div>
+
+<!-- ============ APP ============ -->
+<div id="app" hidden>
 <header class="topbar">
   <h1 id="viewTitle">Overview</h1>
+  <div class="client-bar" id="clientBar" hidden>
+    <span>Client</span>
+    <select id="clientSelect" aria-label="Client"></select>
+  </div>
 </header>
 
 <main>
-  <!-- OVERVIEW -->
-  <section id="view-home" class="view active">
-    <div class="year-row">
-      <select id="homeYear" aria-label="Year"></select>
-    </div>
+  <!-- OVERVIEW (freelancer) -->
+  <section id="view-home" class="view">
+    <div class="year-row"><select id="homeYear" aria-label="Year"></select></div>
     <div class="stats">
       <div class="stat income"><span>Income</span><strong id="statIncome">$0</strong></div>
       <div class="stat expense"><span>Expenses</span><strong id="statExpense">$0</strong><small id="statMileage"></small></div>
       <div class="stat net"><span>Net profit</span><strong id="statNet">$0</strong></div>
     </div>
+    <div id="pendingLine"></div>
     <div id="nudges"></div>
     <div class="card tax" id="taxCard"></div>
     <h2 class="section-h">Recent</h2>
     <ul id="recentList" class="entry-list"></ul>
   </section>
 
+  <!-- CLIENTS (accountant) -->
+  <section id="view-clients" class="view">
+    <div id="clientsList"></div>
+    <div class="card">
+      <h3>Add a client</h3>
+      <p class="muted">Give clients your accountant code. They enter it under <b>Settings → My accountant</b>, and they'll show up here.</p>
+      <div class="code-box" id="myCodeBox"></div>
+    </div>
+  </section>
+
+  <!-- REVIEW (accountant) -->
+  <section id="view-review" class="view">
+    <p class="muted" id="reviewIntro"></p>
+    <div id="reviewList"></div>
+  </section>
+
   <!-- ENTRIES -->
   <section id="view-entries" class="view">
-    <input id="search" type="search" placeholder="Search client, project, vendor, notes…" class="search">
+    <input id="search" type="search" placeholder="Search vendor, client, tags, notes…" class="search">
     <div class="chips scroll" id="typeChips">
       <button class="chip on" data-type="">All</button>
       <button class="chip" data-type="income">Income</button>
       <button class="chip" data-type="expense">Expenses</button>
       <button class="chip" data-type="trip">Trips</button>
+      <button class="chip" data-type="submitted">With accountant</button>
+      <button class="chip" data-type="rejected">Sent back</button>
       <button class="chip" data-type="noreceipt">Missing receipt</button>
     </div>
     <div id="entriesList"></div>
@@ -51,7 +116,7 @@
   <!-- REPORT -->
   <section id="view-report" class="view">
     <div id="requestBanner" class="banner" hidden></div>
-    <details class="card paste">
+    <details class="card paste" id="pasteCard">
       <summary>Got a request link from your accountant?</summary>
       <div class="paste-row">
         <input id="pasteLink" placeholder="Paste the link here" inputmode="url">
@@ -87,23 +152,25 @@
         <label>Group by
           <select id="fGroup">
             <option value="category">Category</option>
-            <option value="client">Client</option>
-            <option value="project">Project</option>
+            <option value="tag">Tag</option>
+            <option value="client">Client (income)</option>
+            <option value="project">Project (income)</option>
             <option value="month">Month</option>
             <option value="vendor">Vendor</option>
           </select>
         </label>
       </div>
       <div class="row2">
+        <label>Tag <select id="fTag"></select></label>
+        <label>Category <select id="fCategory"></select></label>
+      </div>
+      <div class="row2">
         <label>Client <select id="fClient"></select></label>
         <label>Project <select id="fProject"></select></label>
       </div>
-      <label>Category <select id="fCategory"></select></label>
       <label class="check"><input type="checkbox" id="fReceipts" checked> Include receipt photos in PDF</label>
     </div>
-
     <div id="reportOut"></div>
-
     <div class="actions sticky-actions">
       <button class="btn primary" id="btnPdf">PDF / Print</button>
       <button class="btn" id="btnCsv">Share CSV</button>
@@ -115,11 +182,44 @@
   <section id="view-settings" class="view">
     <div class="card">
       <h3>Your details</h3>
-      <p class="muted">Shown at the top of reports for your accountant.</p>
+      <p class="muted" id="signedInAs"></p>
       <label>Your name <input id="sName" autocomplete="name" data-setting="name"></label>
-      <label>Business name (optional) <input id="sBiz" autocomplete="organization" data-setting="biz"></label>
+      <label><span id="sBizLabel">Business name (optional)</span> <input id="sBiz" autocomplete="organization" data-setting="biz"></label>
     </div>
-    <div class="card">
+
+    <div class="card f-only">
+      <h3>My accountant</h3>
+      <p class="muted">Link your accountant so you can send expenses for review. They can see and edit your entries, and approve what you send.</p>
+      <div id="acctList"></div>
+      <div class="paste-row">
+        <input id="acctCode" placeholder="Accountant code, e.g. K7P2QX" autocapitalize="characters">
+        <button class="btn" id="btnLinkAcct">Link</button>
+      </div>
+    </div>
+
+    <div class="card a-only">
+      <h3>Your accountant code</h3>
+      <p class="muted">Clients enter this code to link you.</p>
+      <div class="code-box" id="myCodeBox2"></div>
+    </div>
+
+    <div class="card f-only">
+      <h3>Tags</h3>
+      <p class="muted">Tags help group anything, such as a client, a trip or a job. You can add several to one entry.</p>
+      <div class="tag-manage" id="tagManage"></div>
+      <div class="paste-row">
+        <input id="newTag" placeholder="New tag name" maxlength="30">
+        <button class="btn" id="btnAddTag">Add</button>
+      </div>
+    </div>
+
+    <div class="card f-only">
+      <h3>Favorite expense categories</h3>
+      <p class="muted">Tap ☆ to star a category. Starred ones show first in the list and as one-tap buttons.</p>
+      <div class="star-list" id="starList"></div>
+    </div>
+
+    <div class="card f-only">
       <h3>Taxes &amp; mileage</h3>
       <label>Income-tax set-aside (% of net profit)
         <input id="sTaxRate" type="number" inputmode="decimal" min="0" max="60" step="1" data-setting="taxRate" data-num>
@@ -128,86 +228,100 @@
       <div class="rates-h">IRS mileage rates ($ per mile)</div>
       <div id="rateList" class="rate-list"></div>
       <button class="btn small" id="btnAddRate" type="button">+ Add rate change</button>
-      <p class="muted">Each rate applies to trips from its start date until the next rate starts. Changing these recalculates every trip. Check irs.gov ("standard mileage rates") when the IRS announces a change.</p>
+      <p class="muted">Each rate applies to trips from its start date until the next rate starts. Changing these recalculates every trip.</p>
       <button class="btn" id="btnIcs">Add tax due dates to my calendar</button>
     </div>
-    <div class="card">
-      <h3>Back up your data</h3>
-      <p class="muted" id="backupInfo">Everything is stored privately on this phone only. Back up regularly, and always before switching phones.</p>
+
+    <div class="card f-only">
+      <h3>Your data</h3>
+      <p class="muted">Your entries and receipts are saved to your account and sync across your devices. Entries you add offline sync when you're back online.</p>
       <div class="actions">
-        <button class="btn primary" id="btnBackup">Save backup</button>
-        <label class="btn ghost">Restore<input type="file" id="restoreFile" accept="application/json,.json" hidden></label>
+        <button class="btn" id="btnExportAll">Download all entries (CSV)</button>
       </div>
+      <div id="legacyImport"></div>
     </div>
-    <div class="card">
-      <h3>For your accountant</h3>
-      <p class="muted">Send them this link. They pick the filters they need, then text or email you a request link. Open it, or paste it in Report, and the report is ready to send.</p>
-      <div class="actions"><button class="btn" id="btnShareRequestPage">Share request page</button></div>
-    </div>
-    <div class="card danger-zone">
-      <h3>Erase everything</h3>
-      <button class="btn danger" id="btnWipe">Delete all entries &amp; receipts</button>
+
+    <div class="actions">
+      <button class="btn" id="btnSignOut">Sign out</button>
+      <button class="btn danger f-only" id="btnWipe">Delete all my entries</button>
     </div>
     <p class="muted center small">Estimates are for planning only, not tax advice.</p>
   </section>
 </main>
 
 <button class="fab" id="fab" aria-label="Add entry">+</button>
+<nav class="tabbar" id="tabbar"></nav>
+</div>
 
-<nav class="tabbar">
-  <button data-view="home" class="on"><span class="ic">◎</span>Overview</button>
-  <button data-view="entries"><span class="ic">☰</span>Entries</button>
-  <button data-view="report"><span class="ic">▤</span>Report</button>
-  <button data-view="settings"><span class="ic">⚙</span>Settings</button>
-</nav>
-
-<!-- ENTRY EDITOR -->
+<!-- ============ ENTRY EDITOR ============ -->
 <div class="sheet" id="sheet" hidden>
   <form id="entryForm" class="sheet-inner" autocomplete="off" novalidate>
     <div class="sheet-head">
       <button type="button" class="link" id="btnCancel">Cancel</button>
       <strong id="sheetTitle">New entry</strong>
-      <button type="submit" class="link strong">Save</button>
+      <span class="head-spacer"></span>
     </div>
+    <div class="status-banner" id="statusBanner" hidden></div>
     <div class="seg" id="seg" role="radiogroup">
       <button type="button" data-t="expense" class="on">Expense</button>
       <button type="button" data-t="income">Income</button>
       <button type="button" data-t="trip">Trip</button>
     </div>
+
+    <!-- trip -->
+    <div id="tripFields" hidden>
+      <div class="addr">
+        <label>Starting address <input id="eFrom" placeholder="Start typing an address" autocomplete="off"></label>
+        <ul class="suggest" id="sugFrom" hidden></ul>
+      </div>
+      <div class="addr">
+        <label>Ending address <input id="eTo" placeholder="Start typing an address" autocomplete="off"></label>
+        <ul class="suggest" id="sugTo" hidden></ul>
+      </div>
+      <div class="seg two" id="tripKind">
+        <button type="button" data-k="oneway">One way</button>
+        <button type="button" data-k="round" class="on">Round trip</button>
+      </div>
+      <p class="trip-calc" id="tripCalc"></p>
+    </div>
+
     <div class="amount-wrap">
       <span id="amtPrefix">$</span><input id="eAmount" inputmode="decimal" placeholder="0.00" aria-label="Amount"><span id="amtSuffix" hidden>mi</span>
     </div>
-    <div id="tripFields" hidden>
-      <p class="trip-calc" id="tripCalc"></p>
-      <div class="row2">
-        <label>Odometer start <input id="eOdoStart" inputmode="decimal" placeholder="optional"></label>
-        <label>Odometer end <input id="eOdoEnd" inputmode="decimal" placeholder="optional"></label>
-      </div>
-    </div>
+    <p class="muted center small" id="milesHint" hidden>Calculated from the route. You can change it if needed.</p>
+
     <div id="catFields">
-      <div class="chips" id="recentCats"></div>
+      <div class="chips" id="starCats"></div>
       <label>Category <select id="eCategory"></select></label>
     </div>
     <label>Date <input type="date" id="eDate" required></label>
-    <div class="row2">
+    <div class="row2" id="clientFields">
       <label>Client <input id="eClient" list="dlClients" placeholder="e.g. Acme Co."></label>
       <label>Project <input id="eProject" list="dlProjects" placeholder="e.g. Website"></label>
     </div>
     <label id="vendorLabel">Paid to (vendor) <input id="eVendor" list="dlVendors" placeholder="e.g. Staples"></label>
+
+    <div class="tags-field">
+      <div class="tags-h">Tags</div>
+      <div class="chips" id="eTags"></div>
+    </div>
+
     <label><span id="notesLabel">Notes</span> <textarea id="eNotes" rows="2" placeholder="Business purpose, who attended…"></textarea></label>
 
     <div class="receipts">
       <div class="receipt-grid" id="receiptGrid"></div>
-      <div class="actions">
+      <div class="actions" id="receiptBtns">
         <label class="btn"><span>📷 Take photo</span><input type="file" id="eCamera" accept="image/*" capture="environment" hidden></label>
         <label class="btn ghost"><span>Upload file</span><input type="file" id="eUpload" accept="image/*,application/pdf" multiple hidden></label>
       </div>
     </div>
 
-    <div class="actions">
-      <button type="submit" class="btn primary">Save</button>
-      <button type="button" class="btn" id="btnSaveAnother">Save &amp; add another</button>
+    <div id="reviewNoteWrap" hidden>
+      <label>Note to client <textarea id="eReviewNote" rows="2" placeholder="Required when sending back, e.g. Need the itemized receipt"></textarea></label>
     </div>
+
+    <div class="editor-actions" id="editorActions"></div>
+    <label class="check" id="keepAddingWrap"><input type="checkbox" id="keepAdding"> Start another entry after saving</label>
     <button type="button" class="btn danger full" id="btnDelete" hidden>Delete entry</button>
   </form>
 </div>
@@ -220,6 +334,6 @@
 <div class="toast" id="toast" hidden></div>
 <div id="print"></div>
 
-<script src="app.js"></script>
+<script type="module" src="app.js"></script>
 </body>
 </html>

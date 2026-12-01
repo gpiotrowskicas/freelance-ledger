@@ -1,5 +1,5 @@
-'use strict';
-/* Freelance Ledger: all data stays on this device (IndexedDB). */
+/* Freelance Ledger v2: accounts (freelancer / accountant), review workflow, tags, route-based mileage. */
+import { FIREBASE_CONFIG } from './config.js';
 
 // ---------- helpers ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -12,9 +12,11 @@ const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
 const today = () => ymd(new Date());
 const uid = () => (self.crypto?.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const prettyDate = s => new Date(s + 'T00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const shortDate = ms => new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 const monthLabel = s => new Date(s.slice(0, 7) + '-01T00:00').toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
 const num = v => parseFloat(String(v ?? '').replace(/[^0-9.]/g, ''));
 const lc = s => String(s || '').trim().toLowerCase();
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
 const INCOME_CATS = ['Client payment', 'Platform payout (1099-K)', 'Royalties / licensing', 'Tips', 'Refund / reimbursement', 'Other income'];
 const EXPENSE_CATS = ['Advertising & marketing', 'Car expenses (gas, repairs)', 'Commissions & fees', 'Contract labor', 'Education & training',
@@ -22,96 +24,108 @@ const EXPENSE_CATS = ['Advertising & marketing', 'Car expenses (gas, repairs)', 
   'Rent / coworking', 'Software & subscriptions', 'Taxes & licenses', 'Travel', 'Utilities', 'Other expense'];
 const TRIP_CAT = 'Mileage (standard rate)';
 const TYPE_LABEL = { income: 'Income', expense: 'Expense', trip: 'Mileage' };
-const TITLES = { home: 'Overview', entries: 'Entries', report: 'Accountant report', settings: 'Settings' };
-// IRS standard mileage rates: each rate applies to trips on or after its start date, until the next one.
+const STATUS_LABEL = { submitted: 'With accountant', approved: 'Approved', rejected: 'Sent back' };
 const DEFAULT_MILE_RATES = [{ from: '2026-01-01', rate: 0.725 }, { from: '2026-07-01', rate: 0.76 }];
-const DEFAULTS = { name: '', biz: '', taxRate: 15, mileRates: DEFAULT_MILE_RATES, lastBackup: null };
+const TABS = {
+  freelancer: [['home', '◎', 'Overview'], ['entries', '☰', 'Entries'], ['report', '▤', 'Report'], ['settings', '⚙', 'Settings']],
+  accountant: [['clients', '◎', 'Clients'], ['review', '✓', 'Review'], ['entries', '☰', 'Entries'], ['report', '▤', 'Report'], ['settings', '⚙', 'Settings']],
+};
+const TITLES = { home: 'Overview', entries: 'Entries', report: 'Report', settings: 'Settings', clients: 'Clients', review: 'Review' };
+
+// Counted in totals: all income, plus expenses/trips added directly or approved.
+const counts = e => e.type === 'income' || !e.status || e.status === 'final' || e.status === 'approved';
+
+// ---------- state ----------
+let cloud, maps;
+let me = null;            // signed-in user {uid,email}
+let profile = null;       // my profile
+let role = null;          // 'freelancer' | 'accountant'
+let ledgerId = null;      // whose books are on screen
+let ledger = null;        // that person's profile (settings, tags…)
+let entries = [];
+let clients = [];
+const pendingByClient = {};
+const unsubs = {};
+let currentView = 'home';
+let pendingHash = '';
+
+const L = () => ledger || {};
+const tagsList = () => L().tags || [];
+const starred = () => L().starredCats || [];
+const mileRates = () => (L().mileRates?.length ? L().mileRates : DEFAULT_MILE_RATES);
 function rateFor(date) {
-  const list = [...(settings.mileRates?.length ? settings.mileRates : DEFAULT_MILE_RATES)].sort((a, b) => a.from.localeCompare(b.from));
+  const list = [...mileRates()].sort((a, b) => a.from.localeCompare(b.from));
   let r = list[0];
   for (const x of list) if (x.from <= date) r = x;
   return r.rate;
 }
 const tripAmount = (miles, rate) => Math.round(miles * rate * 100);
 
-// ---------- storage ----------
-let dbp;
-function db() {
-  return dbp ||= new Promise((res, rej) => {
-    const r = indexedDB.open('freelance-ledger', 1);
-    r.onupgradeneeded = () => {
-      const d = r.result;
-      d.createObjectStore('entries', { keyPath: 'id' });
-      d.createObjectStore('receipts', { keyPath: 'id' });
-      d.createObjectStore('meta', { keyPath: 'key' });
-    };
-    r.onsuccess = () => res(r.result);
-    r.onerror = () => rej(r.error);
-  });
-}
-async function tx(store, mode, fn) {
-  const d = await db();
-  return new Promise((res, rej) => {
-    const t = d.transaction(store, mode);
-    const req = fn(t.objectStore(store));
-    let out;
-    if (req) req.onsuccess = () => { out = req.result; };
-    t.oncomplete = () => res(out);
-    t.onerror = () => rej(t.error);
-    t.onabort = () => rej(t.error);
-  });
-}
-const dbAll = s => tx(s, 'readonly', st => st.getAll());
-const dbGet = (s, k) => tx(s, 'readonly', st => st.get(k));
-const dbPut = (s, v) => tx(s, 'readwrite', st => st.put(v));
-const dbDel = (s, k) => tx(s, 'readwrite', st => st.delete(k));
-const dbClear = s => tx(s, 'readwrite', st => st.clear());
-
-let entries = [];
-let settings = { ...DEFAULTS };
-
-async function saveSettings() { await dbPut('meta', { key: 'settings', ...settings }); }
-
 // ---------- UI basics ----------
-let currentView = 'home';
-function toast(msg, ms = 2200) {
+function toast(msg, ms = 2400) {
   const t = $('#toast');
   t.textContent = msg; t.hidden = false;
   clearTimeout(toast.h); toast.h = setTimeout(() => { t.hidden = true; }, ms);
 }
+function showGate(name) {
+  document.body.classList.remove('booting');
+  for (const g of ['Loading', 'Setup', 'Auth', 'Role']) $('#gate' + g).hidden = g.toLowerCase() !== name;
+  $('#app').hidden = name !== 'app';
+}
+function buildTabbar() {
+  const tabs = TABS[role];
+  $('#tabbar').style.setProperty('--tabs', tabs.length);
+  $('#tabbar').innerHTML = tabs.map(([v, ic, label]) => `<button data-view="${v}"><span class="ic">${ic}</span>${label}</button>`).join('');
+}
 function show(view) {
   currentView = view;
   $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + view));
-  $$('.tabbar button').forEach(b => b.classList.toggle('on', b.dataset.view === view));
-  document.body.className = document.body.className.replace(/\bon-\w+/g, '').trim() + ' on-' + view;
+  $$('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.view === view));
+  document.body.classList.remove(...[...document.body.classList].filter(c => c.startsWith('on-')));
+  document.body.classList.add('on-' + view);
   $('#viewTitle').textContent = TITLES[view];
+  $('#fab').hidden = role !== 'freelancer' || !['home', 'entries'].includes(view);
+  $('#clientBar').hidden = role !== 'accountant' || ['clients', 'settings'].includes(view) || !clients.length;
   render();
   window.scrollTo(0, 0);
 }
 function render() {
+  if (!role) return;
   refreshDatalists();
-  if (currentView === 'home') renderHome();
-  if (currentView === 'entries') renderEntries();
-  if (currentView === 'report') renderReport();
-  if (currentView === 'settings') renderSettings();
+  ({ home: renderHome, entries: renderEntries, report: renderReport, settings: renderSettings, clients: renderClients, review: renderReview }[currentView] || (() => {}))();
 }
 const sorted = list => [...list].sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0));
+const errMsg = err => {
+  const c = err?.code || '';
+  return ({
+    'auth/invalid-credential': 'Email or password is incorrect.', 'auth/wrong-password': 'Email or password is incorrect.',
+    'auth/user-not-found': 'No account with that email.', 'auth/email-already-in-use': 'An account with that email already exists. Sign in instead.',
+    'auth/weak-password': 'Use at least 6 characters for the password.', 'auth/invalid-email': 'That email address doesn\'t look right.',
+    'auth/too-many-requests': 'Too many tries. Wait a minute and try again.', 'auth/network-request-failed': 'No internet connection.',
+    'permission-denied': 'You don\'t have access to that.',
+  })[c] || err?.message || 'Something went wrong.';
+};
 
+function statusTag(e) {
+  if (e.type === 'income' || !e.status || e.status === 'final') return '';
+  const label = role === 'accountant' && e.status === 'submitted' ? 'To review' : STATUS_LABEL[e.status];
+  return `<span class="tag ${e.status === 'submitted' ? 'pending' : e.status}">${label}</span>`;
+}
 function entryRow(e) {
-  const n = e.receiptIds?.length || 0;
+  const n = e.receipts?.length || 0;
   let title, sign;
-  if (e.type === 'trip') { title = `${e.miles} mi${e.notes ? ' · ' + e.notes : ''}`; sign = '−'; }
+  if (e.type === 'trip') { title = e.notes || (e.toAddr ? 'Trip to ' + e.toAddr.split(',')[0] : 'Trip'); sign = '−'; }
   else if (e.type === 'income') { title = e.client || e.category; sign = '+'; }
   else { title = e.vendor || e.category; sign = '−'; }
-  const sub = [prettyDate(e.date), e.type === 'trip' ? 'Trip' : e.category, e.client, e.project]
+  const sub = [prettyDate(e.date), e.type === 'trip' ? `${e.miles} mi${e.roundTrip ? ' round trip' : ''}` : e.category, e.project]
     .filter((v, i, a) => v && a.indexOf(v) === i && v !== title).join(' · ');
   const missing = e.type === 'expense' && !n;
-  return `<li class="entry ${e.type}" data-id="${e.id}">
+  const tags = (e.tags || []).slice(0, 2).map(t => `<span class="tag t">#${esc(t)}</span>`).join(' ');
+  return `<li class="entry ${e.type}${counts(e) ? '' : ' uncounted'}" data-id="${e.id}">
     <div class="e-main"><div class="e-title">${esc(title)}</div>
-    <div class="e-sub">${esc(sub)} ${missing ? '<span class="tag warn">no receipt</span>' : ''}${n ? `<span class="tag">📎 ${n}</span>` : ''}</div></div>
+    <div class="e-sub">${esc(sub)} ${statusTag(e)} ${missing ? '<span class="tag warn">no receipt</span>' : ''}${n ? `<span class="tag">📎 ${n}</span>` : ''} ${tags}</div></div>
     <div class="e-amt">${sign}${fmt(e.amount)}</div></li>`;
 }
-
 function totals(list) {
   const t = { inc: 0, exp: 0, mile: 0, miles: 0 };
   for (const e of list) {
@@ -127,8 +141,8 @@ function totals(list) {
 // ---------- taxes ----------
 function taxEstimate(netCents) {
   const n = Math.max(0, netCents);
-  const se = Math.round(n * 0.9235 * 0.153);           // self-employment tax (Social Security + Medicare)
-  const inc = Math.round((n - se / 2) * ((settings.taxRate || 0) / 100)); // half of SE tax is deductible
+  const se = Math.round(n * 0.9235 * 0.153);
+  const inc = Math.round((n - se / 2) * ((L().taxRate ?? 15) / 100));
   return { se, inc, total: se + inc };
 }
 function dueDates(year) {
@@ -147,16 +161,14 @@ function downloadIcs() {
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
   const evs = upcomingDue().slice(0, 4).map(d => [
     'BEGIN:VEVENT', `UID:est-tax-${d.taxYear}-${d.q}@freelance-ledger`, `DTSTAMP:${stamp}`,
-    `DTSTART;VALUE=DATE:${ymd(d.date).replace(/-/g, '')}`,
-    `SUMMARY:Estimated tax payment due (${d.q} ${d.taxYear})`,
-    'DESCRIPTION:Quarterly estimated tax payment (IRS Form 1040-ES). Check your Freelance Ledger set-aside amount.',
-    'BEGIN:VALARM', 'TRIGGER:-P7D', 'ACTION:DISPLAY', 'DESCRIPTION:Estimated tax payment due in 1 week', 'END:VALARM',
-    'END:VEVENT'].join('\r\n'));
+    `DTSTART;VALUE=DATE:${ymd(d.date).replace(/-/g, '')}`, `SUMMARY:Estimated tax payment due (${d.q} ${d.taxYear})`,
+    'DESCRIPTION:Quarterly estimated tax payment (IRS Form 1040-ES).',
+    'BEGIN:VALARM', 'TRIGGER:-P7D', 'ACTION:DISPLAY', 'DESCRIPTION:Estimated tax payment due in 1 week', 'END:VALARM', 'END:VEVENT'].join('\r\n'));
   const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Freelance Ledger//EN', ...evs, 'END:VCALENDAR'].join('\r\n');
   downloadBlob(new Blob([ics], { type: 'text/calendar' }), 'estimated-tax-due-dates.ics');
 }
 
-// ---------- OVERVIEW ----------
+// ---------- OVERVIEW (freelancer) ----------
 function renderHome() {
   const sel = $('#homeYear');
   const thisYear = new Date().getFullYear();
@@ -165,14 +177,17 @@ function renderHome() {
   sel.innerHTML = years.map(y => `<option value="${y}">${y}</option>`).join('');
   sel.value = years.includes(+keep) ? keep : String(thisYear);
   const year = sel.value;
-  const list = entries.filter(e => e.date.startsWith(year));
-  const t = totals(list);
+  const inYear = entries.filter(e => e.date.startsWith(year));
+  const t = totals(inYear.filter(counts));
   $('#statIncome').textContent = fmt(t.inc);
   $('#statExpense').textContent = fmt(t.exp + t.mile);
   $('#statMileage').textContent = t.mile ? `incl. ${fmt(t.mile)} mileage (${t.miles} mi)` : '';
   $('#statNet').textContent = fmt(t.net);
 
-  // tax card
+  const pend = inYear.filter(e => e.status === 'submitted');
+  $('#pendingLine').innerHTML = pend.length
+    ? `<div class="pending-line"><span>⏳ Waiting for accountant: ${pend.length} item${pend.length > 1 ? 's' : ''}</span><strong>${fmt(pend.reduce((s, e) => s + e.amount, 0))}</strong><button class="btn small" data-filter="submitted">View</button></div>` : '';
+
   const tax = taxEstimate(t.net);
   const pct = t.inc ? Math.round((tax.total / t.inc) * 100) : 0;
   const next = upcomingDue()[0];
@@ -183,90 +198,198 @@ function renderHome() {
     <p class="muted">${t.inc ? `About ${pct}% of your income so far. Moving that share of each payment into savings keeps you covered.` : 'Log income to see how much to save.'}</p>
     <table>
       <tr><td>Self-employment tax (15.3%)</td><td>${fmt(tax.se)}</td></tr>
-      <tr><td>Income tax at ${settings.taxRate}% <a href="#" data-go="settings">change</a></td><td>${fmt(tax.inc)}</td></tr>
+      <tr><td>Income tax at ${L().taxRate ?? 15}% <a href="#" data-go="settings">change</a></td><td>${fmt(tax.inc)}</td></tr>
     </table>
     ${next ? `<div class="due"><span>Next estimated payment: <strong>${next.date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</strong> (${next.q} ${next.taxYear})${days <= 21 ? ` · <strong>${days === 0 ? 'today' : days + ' days'}</strong>` : ''}</span><button class="btn small" id="btnIcsHome">Remind me</button></div>` : ''}
-    <p class="muted small">Rough estimate for planning only, not tax advice.</p>`;
+    <p class="muted small">Rough estimate for planning only, not tax advice. Items waiting for your accountant aren't included.</p>`;
 
-  // nudges
   const nudges = [];
-  const missing = entries.filter(e => e.type === 'expense' && !e.receiptIds?.length).length;
-  if (missing) nudges.push(`<div class="nudge">📎 ${missing} expense${missing > 1 ? 's' : ''} without a receipt<button class="btn small" data-nudge="missing">Review</button></div>`);
+  const rejected = entries.filter(e => e.status === 'rejected').length;
+  if (rejected) nudges.push(`<div class="nudge">↩️ Your accountant sent back ${rejected} item${rejected > 1 ? 's' : ''}<button class="btn small" data-filter="rejected">Fix</button></div>`);
+  const missing = entries.filter(e => e.type === 'expense' && !e.receipts?.length).length;
+  if (missing) nudges.push(`<div class="nudge">📎 ${missing} expense${missing > 1 ? 's' : ''} without a receipt<button class="btn small" data-filter="noreceipt">Review</button></div>`);
   if (days !== null && days <= 14) nudges.push(`<div class="nudge">🗓️ Estimated tax payment due in ${days} day${days === 1 ? '' : 's'}</div>`);
-  const lastB = settings.lastBackup ? new Date(settings.lastBackup) : null;
-  if (entries.length >= 5 && (!lastB || Date.now() - lastB > 30 * 864e5))
-    nudges.push(`<div class="nudge">💾 ${lastB ? 'No backup in over a month' : 'You haven\'t backed up yet'}<button class="btn small" data-nudge="backup">Back up</button></div>`);
   $('#nudges').innerHTML = nudges.join('');
 
   const recent = sorted(entries).slice(0, 6);
   $('#recentList').innerHTML = recent.length ? recent.map(entryRow).join('')
-    : `<li class="empty">No entries yet.<br>Tap <strong>+</strong> to log your first income or expense.</li>`;
+    : `<li class="empty">No entries yet.<br>Tap <strong>+</strong> to log your first income, expense or trip.</li>`;
 }
 
 // ---------- ENTRIES ----------
 let entryFilter = '';
+function setEntryFilter(f) {
+  entryFilter = f;
+  $$('#typeChips .chip').forEach(c => c.classList.toggle('on', c.dataset.type === f));
+}
 function renderEntries() {
   const q = lc($('#search').value);
   let list = sorted(entries);
-  if (entryFilter === 'noreceipt') list = list.filter(e => e.type === 'expense' && !e.receiptIds?.length);
+  if (entryFilter === 'noreceipt') list = list.filter(e => e.type === 'expense' && !e.receipts?.length);
+  else if (entryFilter === 'submitted' || entryFilter === 'rejected') list = list.filter(e => e.status === entryFilter);
   else if (entryFilter) list = list.filter(e => e.type === entryFilter);
-  if (q) list = list.filter(e => [e.client, e.project, e.vendor, e.notes, e.category, String(e.amount / 100)].some(v => lc(v).includes(q)));
-  if (!list.length) { $('#entriesList').innerHTML = `<p class="empty">${entries.length ? 'Nothing matches.' : 'No entries yet. Tap + to add one.'}</p>`; return; }
+  if (q) list = list.filter(e => [e.client, e.project, e.vendor, e.notes, e.category, e.fromAddr, e.toAddr, ...(e.tags || []), String(e.amount / 100)].some(v => lc(v).includes(q)));
+  if (!list.length) { $('#entriesList').innerHTML = `<p class="empty">${entries.length ? 'Nothing matches.' : (role === 'accountant' ? 'This client has no entries yet.' : 'No entries yet. Tap + to add one.')}</p>`; return; }
   const groups = new Map();
   for (const e of list) { const k = e.date.slice(0, 7); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
-  $('#entriesList').innerHTML = [...groups].map(([k, items]) => {
-    const t = totals(items);
-    return `<div class="month-h"><span>${monthLabel(k)}</span><span>net ${fmt(t.net)}</span></div>
-      <ul class="entry-list">${items.map(entryRow).join('')}</ul>`;
-  }).join('');
+  $('#entriesList').innerHTML = [...groups].map(([k, items]) => `<div class="month-h"><span>${monthLabel(k)}</span><span>net ${fmt(totals(items.filter(counts)).net)}</span></div>
+      <ul class="entry-list">${items.map(entryRow).join('')}</ul>`).join('');
 }
 
-// ---------- autocomplete ----------
-const uniq = key => [...new Set(entries.map(e => (e[key] || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+// ---------- CLIENTS / REVIEW (accountant) ----------
+function codeBoxHtml() {
+  return profile?.code ? `<strong>${esc(profile.code)}</strong><button class="btn small" data-share-code>Share</button>` : '<span class="muted">Creating your code…</span>';
+}
+function renderClients() {
+  $('#myCodeBox').innerHTML = codeBoxHtml();
+  $('#clientsList').innerHTML = clients.length
+    ? `<ul class="entry-list">${clients.map(c => {
+        const n = pendingByClient[c.uid] || 0;
+        return `<li class="entry client-row" data-client="${c.uid}"><div class="e-main"><div class="e-title">${esc(c.name || 'Unnamed client')}</div><div class="e-sub">${esc(c.biz || '')}</div></div><span class="badge ${n ? '' : 'zero'}">${n ? n + ' to review' : 'Up to date'}</span></li>`;
+      }).join('')}</ul>`
+    : `<div class="card empty">No clients yet. Share your code below to get started.</div>`;
+}
+function renderReview() {
+  if (!ledgerId) { $('#reviewIntro').textContent = 'No client selected.'; $('#reviewList').innerHTML = ''; return; }
+  const name = L().name || 'This client';
+  const waiting = [...entries.filter(e => e.status === 'submitted')].sort((a, b) => (a.submittedAt || 0) - (b.submittedAt || 0));
+  const back = sorted(entries.filter(e => e.status === 'rejected'));
+  const recent = sorted(entries.filter(e => e.status === 'approved')).slice(0, 10);
+  $('#reviewIntro').textContent = waiting.length ? `${name} sent ${waiting.length} item${waiting.length > 1 ? 's' : ''} to review. Tap one to check it, edit if needed, then approve or send it back.` : `Nothing waiting from ${name}. 🎉`;
+  const sec = (title, list) => list.length ? `<h2 class="section-h">${title}</h2><ul class="entry-list">${list.map(entryRow).join('')}</ul>` : '';
+  $('#reviewList').innerHTML = sec('To review', waiting) + sec('Sent back, waiting on client', back) + sec('Recently approved', recent);
+}
+function selectClient(id) {
+  if (!id || id === ledgerId) return;
+  ledgerId = id;
+  ledger = clients.find(c => c.uid === id) || null;
+  try { localStorage.setItem('ledger-client', id); } catch {}
+  unsubs.entries?.();
+  entries = [];
+  unsubs.entries = cloud.watchEntries(id, (list, err) => { if (err) toast(errMsg(err)); entries = list; render(); });
+  $('#clientSelect').value = id;
+  render();
+}
+function onClients(list) {
+  clients = list.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  $('#clientSelect').innerHTML = clients.map(c => `<option value="${c.uid}">${esc(c.name || 'Unnamed')}${c.biz ? ' · ' + esc(c.biz) : ''}</option>`).join('');
+  for (const c of clients) if (!unsubs['p' + c.uid]) unsubs['p' + c.uid] = cloud.watchPending(c.uid, n => { pendingByClient[c.uid] = n; if (['clients'].includes(currentView)) renderClients(); });
+  if (ledgerId && !clients.some(c => c.uid === ledgerId)) { ledgerId = null; ledger = null; entries = []; unsubs.entries?.(); }
+  if (ledgerId) { ledger = clients.find(c => c.uid === ledgerId); $('#clientSelect').value = ledgerId; }
+  else {
+    let saved = null; try { saved = localStorage.getItem('ledger-client'); } catch {}
+    selectClient(clients.some(c => c.uid === saved) ? saved : clients[0]?.uid);
+  }
+  $('#clientBar').hidden = !clients.length || ['clients', 'settings'].includes(currentView);
+  render();
+}
+
+// ---------- autocomplete lists ----------
+const uniq = (key, list = entries) => [...new Set(list.map(e => (e[key] || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 function refreshDatalists() {
   const opt = v => `<option value="${esc(v)}"></option>`;
-  $('#dlClients').innerHTML = uniq('client').map(opt).join('');
-  $('#dlProjects').innerHTML = uniq('project').map(opt).join('');
+  const inc = entries.filter(e => e.type === 'income');
+  $('#dlClients').innerHTML = uniq('client', inc).map(opt).join('');
+  $('#dlProjects').innerHTML = uniq('project', inc).map(opt).join('');
   $('#dlVendors').innerHTML = uniq('vendor').map(opt).join('');
 }
 
 // ---------- EDITOR ----------
-let ed = null;          // { e, isNew, existing:[{id,url,type}], added:[{id,blob,name,type,url}], removed:[] }
+let ed = null; // { e, orig, isNew, mode:'own'|'review', existing:[{...receipt,url}], added:[], removed:[], tags:Set, legMiles, roundTrip }
 let curType = 'expense';
 let lastType = 'expense';
 
 async function openEditor(id, preset = {}) {
-  const base = { id: uid(), type: preset.type || lastType, date: preset.date || today(), client: preset.client || '', project: preset.project || '', receiptIds: [] };
-  const e = id ? structuredClone(entries.find(x => x.id === id)) : base;
-  ed = { e, isNew: !id, existing: [], added: [], removed: [] };
-  $('#sheetTitle').textContent = id ? 'Edit entry' : 'New entry';
-  $('#btnDelete').hidden = !id;
-  $('#btnSaveAnother').hidden = !!id;
+  const mode = role === 'accountant' ? 'review' : 'own';
+  if (mode === 'own' && !id && !navigator.onLine) toast('You\'re offline. Entries will sync later. Receipts need a connection.', 3500);
+  const base = { id: uid(), type: preset.type || lastType, date: preset.date || today(), tags: [], receipts: [], status: 'final' };
+  const src = id ? entries.find(x => x.id === id) : null;
+  if (id && !src) return;
+  const e = src ? structuredClone(src) : base;
+  ed = { e, orig: src ? structuredClone(src) : null, isNew: !id, mode, existing: [], added: [], removed: [],
+    tags: new Set(e.tags || []), legMiles: e.legMiles || null, roundTrip: src ? !!e.roundTrip : true };
+  $('#sheetTitle').textContent = mode === 'review' ? 'Review entry' : id ? 'Edit entry' : 'New entry';
   $('#eAmount').value = id ? (e.type === 'trip' ? e.miles : (e.amount / 100).toFixed(2)) : '';
   $('#eDate').value = e.date;
   $('#eClient').value = e.client || '';
   $('#eProject').value = e.project || '';
   $('#eVendor').value = e.vendor || '';
   $('#eNotes').value = e.notes || '';
-  $('#eOdoStart').value = e.odoStart ?? '';
-  $('#eOdoEnd').value = e.odoEnd ?? '';
+  $('#eFrom').value = e.fromAddr || '';
+  $('#eTo').value = e.toAddr || '';
+  $('#eReviewNote').value = mode === 'review' ? (e.review?.note || '') : '';
+  $('#seg').hidden = !ed.isNew;  // type is fixed once saved
   setType(e.type, e.category);
-  for (const rid of e.receiptIds || []) {
-    const r = await dbGet('receipts', rid);
-    if (r) ed.existing.push({ id: r.id, type: r.type, name: r.name, url: URL.createObjectURL(r.blob) });
-  }
-  renderReceiptGrid();
+  setTripKind(ed.roundTrip);
+  renderEditorTags();
+  renderStatusBanner();
+  renderEditorActions();
+  $('#keepAddingWrap').hidden = !(mode === 'own' && ed.isNew);
+  $('#btnDelete').hidden = !(mode === 'own' && !ed.isNew);
+  $('#receiptBtns').hidden = mode === 'review';
+  $('#reviewNoteWrap').hidden = mode !== 'review';
+  $('#receiptGrid').innerHTML = '';
   $('#sheet').hidden = false;
   $('#sheet').scrollTop = 0;
   document.body.classList.add('noscroll');
-  if (!id) setTimeout(() => $('#eAmount').focus(), 80);
+  if (ed.isNew && e.type !== 'trip') setTimeout(() => $('#eAmount').focus(), 80);
+  const mine = ed;
+  for (const r of e.receipts || []) {
+    try { const url = await cloud.receiptUrl(r.path); if (ed !== mine) return; ed.existing.push({ ...r, url }); renderReceiptGrid(); }
+    catch { if (ed === mine) { ed.existing.push({ ...r, url: '' }); renderReceiptGrid(); } }
+  }
 }
 function closeEditor() {
   if (!ed) return;
-  [...ed.existing, ...ed.added].forEach(r => r.url && URL.revokeObjectURL(r.url));
+  ed.added.forEach(r => URL.revokeObjectURL(r.url));
   ed = null;
+  hideSuggest();
   $('#sheet').hidden = true;
   document.body.classList.remove('noscroll');
+}
+function renderStatusBanner() {
+  const e = ed.e, b = $('#statusBanner');
+  let html = '', cls = '';
+  const who = e.review?.byName || 'your accountant';
+  const changed = e.review?.changed?.length ? ` Changed by accountant: ${e.review.changed.join(', ')}.` : '';
+  if (ed.mode === 'own') {
+    if (e.status === 'submitted') html = `📨 With your accountant for review${e.submittedAt ? ' since ' + shortDate(e.submittedAt) : ''}. It counts toward your totals after it's approved.`;
+    else if (e.status === 'approved') html = `✅ Approved by ${esc(who)}${e.review?.at ? ' on ' + shortDate(e.review.at) : ''}.${esc(changed)}${e.review?.note ? `<span class="note">“${esc(e.review.note)}”</span>` : ''} Editing it sends it back for review.`;
+    else if (e.status === 'rejected') { cls = 'rejected'; html = `↩️ Sent back by ${esc(who)}.${e.review?.note ? `<span class="note">“${esc(e.review.note)}”</span>` : ''} Fix it, then resubmit.`; }
+    else if (changed) html = esc(changed.trim());
+  } else {
+    if (e.status === 'submitted') html = `Sent for review${e.submittedAt ? ' on ' + shortDate(e.submittedAt) : ''}. Check it, edit if needed, then approve or send it back with a note.`;
+    else if (e.status === 'approved') html = `✅ You approved this${e.review?.at ? ' on ' + shortDate(e.review.at) : ''}.`;
+    else if (e.status === 'rejected') { cls = 'rejected'; html = 'Sent back to the client. Waiting for them to fix and resubmit.'; }
+    else html = 'Your client added this directly (not sent for review). You can still correct it.';
+  }
+  b.className = 'status-banner ' + cls;
+  b.innerHTML = html; b.hidden = !html;
+}
+function actionBtn(action, label, sub, cls = '') {
+  return `<button type="button" class="btn ${cls}" data-action="${action}">${label}${sub ? `<small>${sub}</small>` : ''}</button>`;
+}
+function renderEditorActions() {
+  const e = ed.e, deduction = curType !== 'income';
+  let html = '';
+  if (ed.mode === 'review') {
+    if (e.status !== 'approved') html += actionBtn('approve', '✓ Approve', 'Saves any edits and adds it to their totals', 'primary');
+    if (e.status !== 'rejected') html += actionBtn('reject', '↩ Send back to client', 'Add a note saying what to fix');
+    html += actionBtn('save', 'Save changes only', '', 'ghost');
+  } else if (ed.isNew) {
+    html += actionBtn('add', deduction ? 'Add to my books' : 'Save', deduction ? 'Counts toward your totals now' : '', 'primary');
+    if (deduction) html += actionBtn('submit', 'Send to accountant', 'Counts after they approve it', 'blue');
+  } else if (e.status === 'rejected') {
+    html += actionBtn('submit', 'Resubmit to accountant', '', 'blue');
+    html += actionBtn('save', 'Save without resubmitting', '', 'ghost');
+  } else if (e.status === 'submitted') {
+    html += actionBtn('save', 'Save changes', 'Stays with your accountant', 'primary');
+    html += actionBtn('add', 'Take back & add to my books', 'Skip the review', 'ghost');
+  } else {
+    html += actionBtn('save', 'Save changes', e.status === 'approved' ? 'Goes back to your accountant if changed' : '', 'primary');
+    if (deduction && e.status !== 'approved') html += actionBtn('submit', 'Send to accountant for review', '', 'blue');
+  }
+  $('#editorActions').innerHTML = html;
 }
 function setType(t, category) {
   curType = t;
@@ -276,41 +399,121 @@ function setType(t, category) {
   $('#amtSuffix').hidden = !trip;
   $('#eAmount').placeholder = trip ? '0' : '0.00';
   $('#tripFields').hidden = !trip;
+  $('#milesHint').hidden = !trip;
   $('#catFields').hidden = trip;
+  $('#clientFields').hidden = t !== 'income';
   $('#vendorLabel').hidden = t !== 'expense';
-  $('#notesLabel').textContent = trip ? 'Trip purpose & route' : 'Notes';
-  $('#eNotes').placeholder = trip ? 'e.g. Client meeting, home → Acme office and back' : t === 'income' ? 'Invoice #, what it was for…' : 'Business purpose, who attended…';
-  if (!trip) {
-    const cats = t === 'income' ? INCOME_CATS : EXPENSE_CATS;
-    const sel = $('#eCategory');
-    const current = category && !cats.includes(category) ? [category, ...cats] : cats;
-    sel.innerHTML = current.map(c => `<option>${esc(c)}</option>`).join('');
-    sel.value = category && current.includes(category) ? category : (topCats(t)[0] || cats[0]);
-    renderRecentCats();
-  }
+  $('#notesLabel').textContent = trip ? 'Trip purpose' : 'Notes';
+  $('#eNotes').placeholder = trip ? 'e.g. Client meeting at Acme' : t === 'income' ? 'Invoice #, what it was for…' : 'Business purpose, who attended…';
+  if (!trip) fillCategorySelect(t, category);
+  if (ed) renderEditorActions();
   updateTripCalc();
 }
+function fillCategorySelect(t, category) {
+  const cats = t === 'income' ? INCOME_CATS : EXPENSE_CATS;
+  const stars = t === 'expense' ? starred().filter(c => cats.includes(c)) : [];
+  const rest = cats.filter(c => !stars.includes(c));
+  const extra = category && !cats.includes(category) ? [category] : [];
+  const opts = list => list.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+  $('#eCategory').innerHTML = stars.length
+    ? `<optgroup label="★ Starred">${opts(stars)}</optgroup><optgroup label="All categories">${opts([...extra, ...rest])}</optgroup>`
+    : opts([...extra, ...cats]);
+  $('#eCategory').value = category || stars[0] || topCats(t)[0] || cats[0];
+  renderStarChips();
+}
 function topCats(t) {
-  const counts = {};
-  for (const e of entries) if (e.type === t) counts[e.category] = (counts[e.category] || 0) + 1;
-  return Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([c]) => c).slice(0, 5);
+  const c = {};
+  for (const e of entries) if (e.type === t) c[e.category] = (c[e.category] || 0) + 1;
+  return Object.entries(c).sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, 5);
 }
-function renderRecentCats() {
-  const tops = topCats(curType);
+function renderStarChips() {
+  const list = curType === 'expense' && starred().length ? starred() : topCats(curType);
   const val = $('#eCategory').value;
-  $('#recentCats').innerHTML = tops.map(c => `<button type="button" class="chip ${c === val ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('');
+  $('#starCats').innerHTML = list.map(c => `<button type="button" class="chip ${c === val ? 'on' : ''}" data-cat="${esc(c)}">${curType === 'expense' && starred().includes(c) ? '★ ' : ''}${esc(c)}</button>`).join('');
 }
-function updateTripCalc() {
+function renderEditorTags() {
+  const all = [...new Set([...tagsList(), ...ed.tags])];
+  $('#eTags').innerHTML = all.map(t => `<button type="button" class="chip ${ed.tags.has(t) ? 'on' : ''}" data-tag="${esc(t)}">#${esc(t)}</button>`).join('')
+    + (ed.mode === 'own' ? `<button type="button" class="chip add" id="btnNewTag">+ New tag</button>` : '')
+    + (!all.length && ed.mode === 'review' ? '<span class="muted small">No tags</span>' : '');
+}
+async function createTag(name) {
+  name = name.trim().replace(/^#/, '');
+  if (!name) return null;
+  const existing = tagsList().find(t => lc(t) === lc(name));
+  if (existing) return existing;
+  const tags = [...tagsList(), name].sort((a, b) => a.localeCompare(b));
+  ledger = { ...ledger, tags };
+  cloud.saveProfile(me.uid, { tags }).catch(err => toast(errMsg(err)));
+  return name;
+}
+
+// trips
+function setTripKind(round) {
+  if (ed) ed.roundTrip = round;
+  $$('#tripKind button').forEach(b => b.classList.toggle('on', (b.dataset.k === 'round') === round));
+  if (ed?.legMiles) $('#eAmount').value = Math.round(ed.legMiles * (round ? 2 : 1) * 10) / 10;
+  updateTripCalc();
+}
+function updateTripCalc(msg) {
   if (curType !== 'trip') return;
+  if (msg) { $('#tripCalc').textContent = msg; return; }
   const miles = num($('#eAmount').value);
   const rate = rateFor($('#eDate').value || today());
-  $('#tripCalc').textContent = miles > 0 ? `= ${fmt(tripAmount(miles, rate))} deduction at $${rate}/mile` : `Deduction rate: $${rate}/mile`;
+  if (!(miles > 0)) { $('#tripCalc').textContent = maps?.enabled() ? 'Enter both addresses to calculate miles.' : `Enter miles driven. Rate: $${rate}/mile`; return; }
+  const leg = ed?.legMiles;
+  const how = leg && Math.abs(leg * (ed.roundTrip ? 2 : 1) - miles) < 0.05
+    ? `${leg} mi each way × ${ed.roundTrip ? 2 : 1} = ${miles} mi` : `${miles} mi`;
+  $('#tripCalc').textContent = `${how} × $${rate}/mi = ${fmt(tripAmount(miles, rate))}`;
 }
+let routeSeq = 0;
+async function calcRoute() {
+  const from = $('#eFrom').value.trim(), to = $('#eTo').value.trim();
+  if (!from || !to || !ed) return;
+  const key = from + '|' + to;
+  const cache = ed.routeCache ||= {};
+  const fresh = !cache[key];
+  const p = cache[key] ||= maps.drivingMiles(from, to);
+  const seq = ++routeSeq;
+  if (fresh) updateTripCalc('Finding the driving route…');
+  try {
+    const leg = await p;
+    if (seq !== routeSeq || !ed) return;
+    if (ed.legMiles === leg && num($('#eAmount').value) > 0) return;   // unchanged: keep any miles typed by hand
+    ed.legMiles = leg;
+    setTripKind(ed.roundTrip);
+  } catch (err) {
+    delete cache[key];
+    if (seq !== routeSeq || !ed) return;
+    ed.legMiles = null;
+    updateTripCalc(`${err.message}. Type the miles instead.`);
+  }
+}
+// address suggestions
+let sugFor = null, sugItems = [];
+function recentAddresses() {
+  const seen = new Map();
+  for (const e of sorted(entries)) for (const a of [e.fromAddr, e.toAddr]) if (a && !seen.has(lc(a))) seen.set(lc(a), a);
+  return [...seen.values()];
+}
+function hideSuggest() { $('#sugFrom').hidden = true; $('#sugTo').hidden = true; sugFor = null; }
+const fetchSuggest = debounce(async (input, which) => {
+  const q = input.value.trim();
+  const recent = recentAddresses().filter(a => !q || lc(a).includes(lc(q))).slice(0, 3);
+  let remote = [];
+  if (q.length >= 3) { try { remote = await maps.suggest(q); } catch (err) { console.warn(err); } }
+  if (sugFor !== which) return;
+  sugItems = [...recent.map(a => ({ a, recent: true })), ...remote.filter(a => !recent.some(r => lc(r) === lc(a))).map(a => ({ a }))].slice(0, 6);
+  const ul = which === 'from' ? $('#sugFrom') : $('#sugTo');
+  ul.innerHTML = sugItems.map((s, i) => `<li data-i="${i}">${esc(s.a)}${s.recent ? '<small>Recent</small>' : ''}</li>`).join('');
+  ul.hidden = !sugItems.length;
+}, 250);
+
 function renderReceiptGrid() {
   const all = [...ed.existing, ...ed.added];
   $('#receiptGrid').innerHTML = all.map(r => `<div class="thumb" data-rid="${r.id}">
-      ${r.type === 'application/pdf' ? 'PDF' : `<img src="${r.url}" alt="Receipt">`}
-      <button type="button" class="x" data-remove="${r.id}" aria-label="Remove">×</button></div>`).join('');
+      ${r.type === 'application/pdf' ? 'PDF' : r.url ? `<img src="${r.url}" alt="Receipt">` : '…'}
+      ${ed.mode === 'own' ? `<button type="button" class="x" data-remove="${r.id}" aria-label="Remove">×</button>` : ''}</div>`).join('');
 }
 async function compressImage(file) {
   if (!file.type.startsWith('image/') || file.type === 'image/gif') return file;
@@ -325,64 +528,115 @@ async function compressImage(file) {
   } catch { return file; }
 }
 async function addFiles(files) {
+  const mine = ed;
+  const job = (async () => {
   for (const f of files) {
     const blob = await compressImage(f);
-    ed.added.push({ id: uid(), blob, name: f.name || 'receipt.jpg', type: blob.type || f.type, url: URL.createObjectURL(blob) });
+    if (ed !== mine) return;
+    ed.added.push({ id: uid(), blob, name: f.name || 'receipt.jpg', type: blob.type || f.type || 'image/jpeg', url: URL.createObjectURL(blob) });
   }
-  renderReceiptGrid();
+  if (ed === mine) renderReceiptGrid();
+  })();
+  ed.adding = Promise.all([ed.adding, job]);
+  return job;
 }
-async function saveEntry(again) {
-  const e = ed.e;
+
+const REVIEW_FIELDS = { amount: 'amount', category: 'category', date: 'date', vendor: 'vendor', client: 'client', project: 'project', notes: 'notes', miles: 'miles', fromAddr: 'start address', toAddr: 'end address', roundTrip: 'trip type' };
+function collectEntry() {
+  const e = structuredClone(ed.e);
   const raw = num($('#eAmount').value);
-  if (!(raw > 0)) { toast(curType === 'trip' ? 'Enter the miles driven' : 'Enter an amount'); $('#eAmount').focus(); return; }
-  if (!$('#eDate').value) { toast('Pick a date'); return; }
+  if (!(raw > 0)) { toast(curType === 'trip' ? 'Enter the miles, or both addresses' : 'Enter an amount'); $('#eAmount').focus(); return null; }
+  if (!$('#eDate').value) { toast('Pick a date'); return null; }
   e.type = curType;
   e.date = $('#eDate').value;
-  e.client = $('#eClient').value.trim();
-  e.project = $('#eProject').value.trim();
   e.notes = $('#eNotes').value.trim();
+  e.tags = [...ed.tags];
+  if (curType === 'income') { e.client = $('#eClient').value.trim(); e.project = $('#eProject').value.trim(); }
+  else { delete e.client; delete e.project; }
   if (curType === 'trip') {
     e.miles = Math.round(raw * 10) / 10;
     e.rate = rateFor(e.date);
     e.amount = tripAmount(e.miles, e.rate);
     e.category = TRIP_CAT;
-    e.vendor = '';
-    e.odoStart = num($('#eOdoStart').value) || null;
-    e.odoEnd = num($('#eOdoEnd').value) || null;
+    e.fromAddr = $('#eFrom').value.trim();
+    e.toAddr = $('#eTo').value.trim();
+    e.roundTrip = ed.roundTrip;
+    e.legMiles = ed.legMiles || null;
+    delete e.vendor;
   } else {
     e.amount = Math.round(raw * 100);
     e.category = $('#eCategory').value;
-    e.vendor = curType === 'expense' ? $('#eVendor').value.trim() : '';
-    delete e.miles; delete e.rate; delete e.odoStart; delete e.odoEnd;
+    if (curType === 'expense') e.vendor = $('#eVendor').value.trim(); else delete e.vendor;
+    for (const k of ['miles', 'rate', 'fromAddr', 'toAddr', 'roundTrip', 'legMiles']) delete e[k];
   }
-  for (const rid of ed.removed) await dbDel('receipts', rid);
-  for (const r of ed.added) await dbPut('receipts', { id: r.id, entryId: e.id, blob: r.blob, type: r.type, name: r.name });
-  e.receiptIds = [...ed.existing.map(r => r.id), ...ed.added.map(r => r.id)];
-  e.createdAt ||= Date.now();
-  e.updatedAt = Date.now();
-  await dbPut('entries', e);
+  return e;
+}
+const changedFields = (a, b) => Object.keys(REVIEW_FIELDS).filter(k => JSON.stringify(a?.[k] ?? '') !== JSON.stringify(b?.[k] ?? ''))
+  .concat(JSON.stringify([...(a?.tags || [])].sort()) !== JSON.stringify([...(b?.tags || [])].sort()) ? ['tags'] : []);
+
+async function commitEntry(action) {
+  if (ed?.adding) await ed.adding;
+  if (curType === 'trip' && !(num($('#eAmount').value) > 0) && $('#eFrom').value.trim() && $('#eTo').value.trim()) await calcRoute();
+  const e = collectEntry();
+  if (!e) return;
+  const prev = ed.orig;
+  const now = Date.now();
+  if (action === 'submit' && !(profile.accountantIds || []).length) {
+    toast('Link your accountant first: Settings → My accountant', 3500);
+    return;
+  }
+  if (ed.mode === 'review') {
+    const note = $('#eReviewNote').value.trim();
+    if (action === 'reject' && !note) { toast('Add a note so your client knows what to fix'); $('#eReviewNote').focus(); return; }
+    const diff = changedFields(prev, e).map(k => REVIEW_FIELDS[k] || k);
+    const changed = [...new Set([...(prev.review?.changed || []), ...diff])];
+    e.review = { ...(prev.review || {}), by: me.uid, byName: profile.name || 'Your accountant', at: now, note, changed };
+    if (action === 'approve') e.status = 'approved';
+    if (action === 'reject') e.status = 'rejected';
+  } else {
+    if (action === 'add') e.status = 'final';
+    if (action === 'submit') { e.status = 'submitted'; e.submittedAt = now; }
+    if (action === 'save' && prev?.status === 'approved' && (changedFields(prev, e).length || ed.added.length || ed.removed.length)) {
+      e.status = 'submitted'; e.submittedAt = now;
+    }
+  }
+  // receipts (own entries only)
+  if (ed.added.length) {
+    const btns = $$('#editorActions button'); btns.forEach(b => { b.disabled = true; });
+    toast(`Uploading ${ed.added.length} receipt${ed.added.length > 1 ? 's' : ''}…`, 10000);
+    try {
+      const uploaded = [];
+      for (const r of ed.added) uploaded.push(await cloud.uploadReceipt(ledgerId, e.id, r.blob, r.type, r.name));
+      e.receipts = [...ed.existing.map(({ url, ...r }) => r), ...uploaded];
+    } catch (err) {
+      btns.forEach(b => { b.disabled = false; });
+      toast('Couldn\'t upload the receipt. Check your connection and try again, or remove the photo to save without it.', 5000);
+      return;
+    }
+  } else e.receipts = ed.existing.map(({ url, ...r }) => r);
+  for (const r of ed.removed) cloud.deleteReceipt(r.path);
+  e.createdAt ||= now;
+  e.updatedAt = now;
+  e.updatedBy = me.uid;
+  cloud.putEntry(ledgerId, e).catch(err => toast('Not saved: ' + errMsg(err), 5000));
   const i = entries.findIndex(x => x.id === e.id);
   if (i >= 0) entries[i] = e; else entries.push(e);
   lastType = e.type;
-  requestPersist();
-  const preset = { type: e.type, date: e.date, client: e.client, project: e.project };
+  const keep = ed.mode === 'own' && ed.isNew && $('#keepAdding').checked;
+  const preset = { type: e.type, date: e.date };
   closeEditor();
   render();
-  toast(again ? 'Saved. Add the next one.' : 'Saved');
-  if (again) openEditor(null, preset);
+  toast({ add: 'Added to your books', submit: 'Sent to your accountant', approve: 'Approved ✓', reject: 'Sent back to client', save: 'Saved' }[action]
+    + (e.status === 'submitted' && action === 'save' && prev?.status === 'approved' ? '. Back with your accountant for review.' : ''));
+  if (keep) openEditor(null, preset);
 }
 async function deleteEntry() {
   if (!confirm('Delete this entry and its receipts?')) return;
   const e = ed.e;
-  for (const rid of e.receiptIds || []) await dbDel('receipts', rid);
-  await dbDel('entries', e.id);
+  for (const r of e.receipts || []) cloud.deleteReceipt(r.path);
+  cloud.removeEntry(ledgerId, e.id).catch(err => toast(errMsg(err)));
   entries = entries.filter(x => x.id !== e.id);
   closeEditor(); render(); toast('Deleted');
-}
-let persistAsked = false;
-function requestPersist() {
-  if (persistAsked) return; persistAsked = true;
-  navigator.storage?.persist?.().catch(() => {});
 }
 
 // ---------- REPORT ----------
@@ -404,36 +658,40 @@ function periodLabel() {
   if (a.startsWith('0000') && b.startsWith('9999')) return 'All dates';
   return `${a.startsWith('0000') ? 'Start' : prettyDate(a)} – ${b.startsWith('9999') ? 'today' : prettyDate(b)}`;
 }
-function fillSelect(sel, values, allLabel) {
+function fillSelect(sel, values, allLabel, labelFn = v => v) {
   const cur = sel.value;
-  sel.innerHTML = `<option value="">${allLabel}</option>` + values.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
-  if (cur && !values.includes(cur)) sel.insertAdjacentHTML('beforeend', `<option value="${esc(cur)}">${esc(cur)}</option>`);
+  sel.innerHTML = `<option value="">${allLabel}</option>` + values.map(v => `<option value="${esc(v)}">${esc(labelFn(v))}</option>`).join('');
+  if (cur && !values.includes(cur)) sel.insertAdjacentHTML('beforeend', `<option value="${esc(cur)}">${esc(labelFn(cur))}</option>`);
   sel.value = cur;
 }
+const FILTER_IDS = [['type', '#fType'], ['client', '#fClient'], ['project', '#fProject'], ['category', '#fCategory'], ['tag', '#fTag'], ['group', '#fGroup']];
 function currentFilters() {
   const [from, to] = periodRange($('#fPeriod').value);
-  return { from, to, type: $('#fType').value, client: $('#fClient').value, project: $('#fProject').value, category: $('#fCategory').value, group: $('#fGroup').value };
+  const f = { from, to };
+  for (const [k, id] of FILTER_IDS) f[k] = $(id).value;
+  return f;
 }
-function filtered(f = currentFilters()) {
-  return sorted(entries).filter(e =>
-    e.date >= f.from && e.date <= f.to &&
+function inFilter(e, f) {
+  return e.date >= f.from && e.date <= f.to &&
     (!f.type || e.type === f.type) &&
     (!f.client || lc(e.client).includes(lc(f.client))) &&
     (!f.project || lc(e.project).includes(lc(f.project))) &&
-    (!f.category || lc(e.category).includes(lc(f.category)))
-  ).reverse(); // oldest first for reports
+    (!f.category || lc(e.category).includes(lc(f.category))) &&
+    (!f.tag || (e.tags || []).some(t => lc(t) === lc(f.tag)));
 }
+const filtered = (f = currentFilters()) => sorted(entries).filter(e => counts(e) && inFilter(e, f)).reverse();
+const pendingInFilter = (f = currentFilters()) => entries.filter(e => !counts(e) && inFilter(e, f));
 const GROUP_KEY = {
-  category: e => e.category || 'Uncategorized',
-  client: e => e.client || '(no client)',
-  project: e => e.project || '(no project)',
-  month: e => e.date.slice(0, 7),
-  vendor: e => e.type === 'income' ? (e.client || '(no client)') : e.type === 'trip' ? 'Mileage' : (e.vendor || '(no vendor)'),
+  category: e => [e.category || 'Uncategorized'],
+  tag: e => (e.tags?.length ? e.tags.map(t => '#' + t) : ['(no tag)']),
+  client: e => [e.type === 'income' ? (e.client || '(no client)') : '(expenses)'],
+  project: e => [e.type === 'income' ? (e.project || '(no project)') : '(expenses)'],
+  month: e => [e.date.slice(0, 7)],
+  vendor: e => [e.type === 'income' ? (e.client || '(no client)') : e.type === 'trip' ? 'Mileage' : (e.vendor || '(no vendor)')],
 };
 function groupRows(list, group) {
   const m = new Map();
-  for (const e of list) {
-    const k = GROUP_KEY[group](e);
+  for (const e of list) for (const k of GROUP_KEY[group](e)) {
     const g = m.get(k) || { key: k, inc: 0, exp: 0, n: 0 };
     if (e.type === 'income') g.inc += e.amount; else g.exp += e.amount;
     g.n++; m.set(k, g);
@@ -461,59 +719,66 @@ function groupTableHtml(list, group, forPrint) {
   }
   const rows = groupRows(list, group);
   const t = totals(list);
-  const label = { client: 'Client', project: 'Project', month: 'Month', vendor: 'Vendor / payer' }[group];
+  const label = { tag: 'Tag', client: 'Client', project: 'Project', month: 'Month', vendor: 'Vendor / payer' }[group];
+  const multi = group === 'tag' && list.some(e => (e.tags || []).length > 1);
   return `<table${cls}><thead><tr><th>${label}</th><th${n}>Income</th><th${n}>Expenses</th><th${n}>Net</th></tr></thead><tbody>
     ${rows.map(r => `<tr><td>${esc(r.label)}</td><td${n}>${r.inc ? fmt(r.inc) : '–'}</td><td${n}>${r.exp ? fmt(r.exp) : '–'}</td><td${n}>${fmt(r.inc - r.exp)}</td></tr>`).join('')}
-    </tbody><tfoot><tr><td>Total</td><td${n}>${fmt(t.inc)}</td><td${n}>${fmt(t.exp + t.mile)}</td><td${n}>${fmt(t.net)}</td></tr></tfoot></table>`;
+    </tbody><tfoot><tr><td>Total</td><td${n}>${fmt(t.inc)}</td><td${n}>${fmt(t.exp + t.mile)}</td><td${n}>${fmt(t.net)}</td></tr></tfoot></table>
+    ${multi ? `<p class="${forPrint ? 'note' : 'muted small'}">Entries with several tags appear under each tag. The total counts them once.</p>` : ''}`;
 }
 function filterSummary(f) {
   const parts = [];
   if (f.type) parts.push(TYPE_LABEL[f.type] + ' only');
+  if (f.tag) parts.push('Tag: #' + f.tag);
   if (f.client) parts.push('Client: ' + f.client);
   if (f.project) parts.push('Project: ' + f.project);
   if (f.category) parts.push('Category: ' + f.category);
   return parts.join(' · ');
 }
 function renderReport() {
-  fillSelect($('#fClient'), uniq('client'), 'All clients');
-  fillSelect($('#fProject'), uniq('project'), 'All projects');
-  const usedCats = uniq('category');
-  fillSelect($('#fCategory'), [...new Set([...usedCats])], 'All categories');
+  $('#pasteCard').hidden = role === 'accountant';
+  const inc = entries.filter(e => e.type === 'income');
+  fillSelect($('#fClient'), uniq('client', inc), 'All clients');
+  fillSelect($('#fProject'), uniq('project', inc), 'All projects');
+  fillSelect($('#fCategory'), uniq('category'), 'All categories');
+  fillSelect($('#fTag'), [...new Set([...tagsList(), ...entries.flatMap(e => e.tags || [])])].sort(), 'All tags', t => '#' + t);
   $('#customDates').hidden = $('#fPeriod').value !== 'custom';
-
+  if (role === 'accountant' && !ledgerId) { $('#reportOut').innerHTML = `<div class="card empty">No client selected.</div>`; return; }
   const f = currentFilters();
   const list = filtered(f);
+  const pend = pendingInFilter(f);
   const t = totals(list);
-  const receipts = list.reduce((s, e) => s + (e.receiptIds?.length || 0), 0);
+  const receipts = list.reduce((s, e) => s + (e.receipts?.length || 0), 0);
   const fs = filterSummary(f);
-  if (!list.length) { $('#reportOut').innerHTML = `<div class="card empty">No entries match these filters.</div>`; return; }
+  const pendNote = pend.length ? `<p class="muted small">Not included: ${pend.length} item${pend.length > 1 ? 's' : ''} (${fmt(pend.reduce((s, e) => s + e.amount, 0))}) waiting for review or sent back.</p>` : '';
+  if (!list.length) { $('#reportOut').innerHTML = `<div class="card empty">No entries match these filters.${pendNote}</div>`; return; }
   $('#reportOut').innerHTML = `
     <div class="card">
-      <div class="rep-meta">${esc(periodLabel())}${fs ? ' · ' + esc(fs) : ''} · ${list.length} entries · ${receipts} receipt${receipts === 1 ? '' : 's'}</div>
+      <div class="rep-meta">${role === 'accountant' ? esc(L().name || '') + ' · ' : ''}${esc(periodLabel())}${fs ? ' · ' + esc(fs) : ''} · ${list.length} entries · ${receipts} receipt${receipts === 1 ? '' : 's'}</div>
       <div class="rep-stats">
         <div><span>Income</span><strong style="color:var(--income)">${fmt(t.inc)}</strong></div>
         <div><span>Expenses</span><strong style="color:var(--expense)">${fmt(t.exp)}</strong></div>
         <div><span>Mileage (${t.miles} mi)</span><strong style="color:var(--trip)">${fmt(t.mile)}</strong></div>
         <div><span>Net</span><strong>${fmt(t.net)}</strong></div>
       </div>
+      ${pendNote}
     </div>
     <div class="card">${groupTableHtml(list, f.group, false)}</div>
     <details class="card txns"><summary>All ${list.length} entries</summary><ul class="entry-list" style="margin-top:10px">${[...list].reverse().map(entryRow).join('')}</ul></details>`;
 }
-
-// CSV
 function csvCell(v) { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }
 function buildCsv(list) {
-  const head = ['Date', 'Type', 'Category', 'Amount', 'Client', 'Project', 'Vendor', 'Miles', 'Mileage rate', 'Notes', 'Receipts attached'];
+  const head = ['Date', 'Type', 'Category', 'Amount', 'Vendor', 'Client', 'Project', 'Tags', 'Status', 'Miles', 'Trip type', 'Start address', 'End address', 'Mileage rate', 'Notes', 'Receipts attached', 'Accountant note'];
   const rows = list.map(e => [e.date, TYPE_LABEL[e.type], e.category, (e.type === 'income' ? '' : '-') + (e.amount / 100).toFixed(2),
-    e.client, e.project, e.vendor, e.miles ?? '', e.rate ?? '', e.notes, e.receiptIds?.length || 0]);
+    e.vendor, e.client, e.project, (e.tags || []).join('; '), e.type === 'income' ? '' : (STATUS_LABEL[e.status] || 'Added directly'),
+    e.miles ?? '', e.type === 'trip' ? (e.roundTrip ? 'Round trip' : 'One way') : '', e.fromAddr, e.toAddr, e.rate ?? '', e.notes, e.receipts?.length || 0, e.review?.note]);
   return '﻿' + [head, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n');
 }
-function reportFileBase() {
-  const who = (settings.biz || settings.name || 'freelance').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
+function fileBase(suffix = 'report') {
+  const who = (L().biz || L().name || 'freelance').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
   const [a, b] = periodRange($('#fPeriod').value);
   const span = a.startsWith('0000') ? 'all' : `${a}_to_${b.startsWith('9999') ? today() : b}`;
-  return `${who}-report-${span}`;
+  return `${who}-${suffix}-${span}`;
 }
 function downloadBlob(blob, name) {
   const a = document.createElement('a');
@@ -533,79 +798,74 @@ async function shareOrDownload(blob, name, title) {
 async function shareCsv() {
   const list = filtered();
   if (!list.length) return toast('Nothing to export');
-  await shareOrDownload(new Blob([buildCsv(list)], { type: 'text/csv' }), reportFileBase() + '.csv', 'Income & expense report');
+  await shareOrDownload(new Blob([buildCsv(list)], { type: 'text/csv' }), fileBase() + '.csv', 'Income & expense report');
 }
-
-// PDF (print)
 async function printReport() {
   const f = currentFilters();
   const list = filtered(f);
   if (!list.length) return toast('Nothing to print');
   const t = totals(list);
-  const withReceipts = $('#fReceipts').checked;
-  const urls = [];
   let receiptHtml = '';
-  if (withReceipts) {
+  if ($('#fReceipts').checked) {
+    toast('Preparing receipts…');
     const blocks = [];
     for (const e of list) {
-      for (const [i, rid] of (e.receiptIds || []).entries()) {
-        const r = await dbGet('receipts', rid);
-        if (!r) continue;
-        const cap = `${prettyDate(e.date)} · ${esc(e.vendor || e.client || e.category)} · ${fmt(e.amount)}${e.receiptIds.length > 1 ? ` (${i + 1}/${e.receiptIds.length})` : ''}`;
-        if (r.type === 'application/pdf') { blocks.push(`<div class="rcpt"><strong>${cap}</strong><div class="meta">PDF receipt "${esc(r.name)}": send separately from the entry in the app.</div></div>`); continue; }
-        const u = URL.createObjectURL(r.blob); urls.push(u);
-        blocks.push(`<div class="rcpt"><strong>${cap}</strong><img src="${u}" alt=""></div>`);
+      for (const [i, r] of (e.receipts || []).entries()) {
+        const cap = `${prettyDate(e.date)} · ${esc(e.vendor || e.client || e.category)} · ${fmt(e.amount)}${e.receipts.length > 1 ? ` (${i + 1}/${e.receipts.length})` : ''}`;
+        let url = ''; try { url = await cloud.receiptUrl(r.path); } catch {}
+        if (r.type === 'application/pdf' || !url) { blocks.push(`<div class="rcpt"><strong>${cap}</strong><div class="meta">${url ? `PDF receipt: ${esc(r.name)} (attached separately)` : 'Receipt could not be loaded (offline?)'}</div></div>`); continue; }
+        blocks.push(`<div class="rcpt"><strong>${cap}</strong><img src="${url}" alt=""></div>`);
       }
     }
     if (blocks.length) receiptHtml = `<h2 style="break-before:page">Receipts</h2>${blocks.join('')}`;
   }
   const fs = filterSummary(f);
-  const tripRows = list.filter(e => e.type === 'trip');
+  const trips = list.filter(e => e.type === 'trip');
+  const pend = pendingInFilter(f);
   $('#print').innerHTML = `
-    <h1>${esc(settings.biz || settings.name || 'Income & Expense Report')}</h1>
-    <div class="meta">${settings.biz && settings.name ? esc(settings.name) + ' · ' : ''}${esc(periodLabel())}${fs ? ' · ' + esc(fs) : ''} · Prepared ${prettyDate(today())}</div>
+    <h1>${esc(L().biz || L().name || 'Income & Expense Report')}</h1>
+    <div class="meta">${L().biz && L().name ? esc(L().name) + ' · ' : ''}${esc(periodLabel())}${fs ? ' · ' + esc(fs) : ''} · Prepared ${prettyDate(today())}${role === 'accountant' ? ' by ' + esc(profile.name || '') : ''}</div>
     <div class="sum">
       <div><span>Income</span><strong>${fmt(t.inc)}</strong></div>
       <div><span>Expenses</span><strong>${fmt(t.exp)}</strong></div>
       <div><span>Mileage (${t.miles} mi)</span><strong>${fmt(t.mile)}</strong></div>
       <div><span>Net profit</span><strong>${fmt(t.net)}</strong></div>
     </div>
+    ${pend.length ? `<div class="meta">Not included: ${pend.length} item(s) totaling ${fmt(pend.reduce((s, e) => s + e.amount, 0))} awaiting accountant review.</div>` : ''}
     <h2>Summary by ${esc($('#fGroup').selectedOptions[0].text.toLowerCase())}</h2>
     ${groupTableHtml(list, f.group, true)}
-    ${tripRows.length ? `<h2>Mileage log</h2><table><thead><tr><th>Date</th><th>Purpose</th><th>Client / project</th><th class="n">Odometer</th><th class="n">Miles</th><th class="n">Rate</th><th class="n">Deduction</th></tr></thead><tbody>
-      ${tripRows.map(e => `<tr><td>${e.date}</td><td>${esc(e.notes)}</td><td>${esc([e.client, e.project].filter(Boolean).join(' / '))}</td><td class="n">${e.odoStart && e.odoEnd ? `${e.odoStart}–${e.odoEnd}` : ''}</td><td class="n">${e.miles}</td><td class="n">$${e.rate}</td><td class="n">${fmt(e.amount)}</td></tr>`).join('')}
-      </tbody><tfoot><tr><td colspan="4">Total</td><td class="n">${t.miles}</td><td></td><td class="n">${fmt(t.mile)}</td></tr></tfoot></table>` : ''}
+    ${trips.length ? `<h2>Mileage log</h2><table><thead><tr><th>Date</th><th>Purpose</th><th>Route</th><th class="n">Miles</th><th class="n">Rate</th><th class="n">Deduction</th></tr></thead><tbody>
+      ${trips.map(e => `<tr><td>${e.date}</td><td>${esc(e.notes)}</td><td>${esc([e.fromAddr, e.toAddr].filter(Boolean).join(' → '))}${e.roundTrip ? ' (round trip)' : ''}</td><td class="n">${e.miles}</td><td class="n">$${e.rate}</td><td class="n">${fmt(e.amount)}</td></tr>`).join('')}
+      </tbody><tfoot><tr><td colspan="3">Total</td><td class="n">${t.miles}</td><td></td><td class="n">${fmt(t.mile)}</td></tr></tfoot></table>` : ''}
     <h2>All transactions</h2>
-    <table><thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Client / project</th><th>Vendor / notes</th><th class="n">Amount</th><th class="n">📎</th></tr></thead><tbody>
-      ${list.map(e => `<tr><td>${e.date}</td><td>${TYPE_LABEL[e.type]}</td><td>${esc(e.category)}</td><td>${esc([e.client, e.project].filter(Boolean).join(' / '))}</td><td>${esc([e.vendor, e.notes].filter(Boolean).join(' · '))}</td><td class="n">${e.type === 'income' ? '' : '−'}${fmt(e.amount)}</td><td class="n">${e.receiptIds?.length || ''}</td></tr>`).join('')}
+    <table><thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Vendor / client</th><th>Tags</th><th>Notes</th><th class="n">Amount</th><th class="n">📎</th></tr></thead><tbody>
+      ${list.map(e => `<tr><td>${e.date}</td><td>${TYPE_LABEL[e.type]}${e.status === 'approved' ? ' ✓' : ''}</td><td>${esc(e.category)}</td><td>${esc(e.type === 'income' ? [e.client, e.project].filter(Boolean).join(' / ') : e.vendor)}</td><td>${esc((e.tags || []).map(x => '#' + x).join(' '))}</td><td>${esc(e.notes)}</td><td class="n">${e.type === 'income' ? '' : '−'}${fmt(e.amount)}</td><td class="n">${e.receipts?.length || ''}</td></tr>`).join('')}
     </tbody></table>
     ${receiptHtml}
-    <p class="note">Generated by Freelance Ledger. Mileage uses the IRS standard rate in effect on each trip's date.</p>`;
+    <p class="note">Generated by Freelance Ledger. ✓ = approved by accountant. Mileage uses the IRS standard rate in effect on each trip's date.</p>`;
   await Promise.all($$('#print img').map(i => i.decode().catch(() => {})));
   const prevTitle = document.title;
-  document.title = reportFileBase();
+  document.title = fileBase();
   window.print();
-  setTimeout(() => { document.title = prevTitle; urls.forEach(URL.revokeObjectURL); }, 1500);
+  setTimeout(() => { document.title = prevTitle; }, 1500);
 }
-
-// request links
 function reportParams() {
   const p = new URLSearchParams();
   const period = $('#fPeriod').value;
   p.set('period', period);
   if (period === 'custom') { if ($('#fFrom').value) p.set('from', $('#fFrom').value); if ($('#fTo').value) p.set('to', $('#fTo').value); }
-  for (const [k, id] of [['type', '#fType'], ['client', '#fClient'], ['project', '#fProject'], ['category', '#fCategory'], ['group', '#fGroup']])
-    if ($(id).value) p.set(k, $(id).value);
+  for (const [k, id] of FILTER_IDS) if ($(id).value) p.set(k, $(id).value);
   return p;
 }
-async function copyText(text) {
-  try { await navigator.clipboard.writeText(text); toast('Link copied'); }
-  catch { prompt('Copy this link:', text); }
+async function copyText(text, msg = 'Link copied') {
+  try { await navigator.clipboard.writeText(text); toast(msg); }
+  catch { prompt('Copy this:', text); }
 }
-function appUrl() { return location.href.split('#')[0].split('?')[0].replace(/request\.html$/, '').replace(/index\.html$/, ''); }
-function applyRequest(paramString, fromLink) {
-  const p = new URLSearchParams(paramString);
+const appUrl = () => location.href.split('#')[0].split('?')[0].replace(/(request|index)\.html$/, '');
+function applyRequest(qs, fromLink) {
+  const p = new URLSearchParams(qs);
   if (![...p.keys()].length) return false;
+  show('report');
   const setSel = (id, v) => {
     const sel = $(id);
     if (v && ![...sel.options].some(o => o.value === v)) sel.insertAdjacentHTML('beforeend', `<option value="${esc(v)}">${esc(v)}</option>`);
@@ -617,23 +877,21 @@ function applyRequest(paramString, fromLink) {
   $('#fTo').value = p.get('to') || '';
   $('#fType').value = ['income', 'expense', 'trip'].includes(p.get('type')) ? p.get('type') : '';
   $('#fGroup').value = GROUP_KEY[p.get('group')] ? p.get('group') : 'category';
-  fillSelect($('#fClient'), uniq('client'), 'All clients'); setSel('#fClient', p.get('client'));
-  fillSelect($('#fProject'), uniq('project'), 'All projects'); setSel('#fProject', p.get('project'));
-  fillSelect($('#fCategory'), uniq('category'), 'All categories'); setSel('#fCategory', p.get('category'));
+  for (const k of ['client', 'project', 'category', 'tag']) setSel('#f' + k[0].toUpperCase() + k.slice(1), p.get(k));
   if (fromLink) {
-    const who = p.get('from_name');
-    const note = p.get('note');
+    const who = p.get('from_name'), note = p.get('note');
     $('#requestBanner').innerHTML = `<strong>📨 Report request${who ? ' from ' + esc(who) : ''}</strong>${note ? `“${esc(note)}”<br>` : ''}The filters below are filled in. Check the totals, then tap <b>PDF / Print</b> (save as PDF) or <b>Share CSV</b> to send it back.`;
     $('#requestBanner').hidden = false;
   }
-  show('report');
+  renderReport();
   return true;
 }
 function handleHash() {
-  const h = location.hash;
-  if (!h.startsWith('#report')) return;
-  const qs = h.split('?')[1] || '';
+  if (!location.hash.startsWith('#report')) return;
+  const qs = location.hash.split('?')[1] || '';
   history.replaceState(null, '', location.pathname + location.search);
+  if (!role) { pendingHash = qs; return; }
+  if (role !== 'freelancer') return;
   if (qs) applyRequest(qs, true); else show('report');
 }
 
@@ -645,8 +903,8 @@ function rateRange(list, i) {
   return `${prettyDate(list[i].from)} – ${prettyDate(ymd(end))}`;
 }
 function renderRates() {
-  const list = [...settings.mileRates].sort((a, b) => a.from.localeCompare(b.from));
-  $('#rateList').innerHTML = list.map((r, i) => `<div class="rate-row" data-i="${i}">
+  const list = [...mileRates()].sort((a, b) => a.from.localeCompare(b.from));
+  $('#rateList').innerHTML = list.map((r, i) => `<div class="rate-row">
       <span>${rateRange(list, i)}</span>
       <input type="date" value="${r.from}" aria-label="Starts on">
       <input type="number" inputmode="decimal" step="0.005" min="0" value="${r.rate}" aria-label="Rate per mile">
@@ -654,111 +912,291 @@ function renderRates() {
     </div>`).join('');
 }
 async function saveRatesFromUi() {
-  const rows = $$('#rateList .rate-row').map(row => {
-    const [d, r] = $$('input', row);
-    return { from: d.value, rate: num(r.value) };
-  });
+  const rows = $$('#rateList .rate-row').map(row => { const [d, r] = $$('input', row); return { from: d.value, rate: num(r.value) }; });
   if (rows.some(r => !r.from || !(r.rate > 0))) return toast('Each rate needs a start date and an amount');
   if (new Set(rows.map(r => r.from)).size !== rows.length) return toast('Two rates can\'t start on the same date');
-  settings.mileRates = rows.sort((a, b) => a.from.localeCompare(b.from));
-  await saveSettings();
-  const n = await recalcTrips();
+  const mr = rows.sort((a, b) => a.from.localeCompare(b.from));
+  ledger = { ...ledger, mileRates: mr };
+  cloud.saveProfile(me.uid, { mileRates: mr }).catch(err => toast(errMsg(err)));
+  const n = recalcTrips();
   renderRates();
   toast(n ? `Saved. ${n} trip${n === 1 ? '' : 's'} recalculated.` : 'Saved');
 }
-// Re-apply the rate schedule to every trip; returns how many changed.
-async function recalcTrips() {
+// Re-apply the rate schedule to my trips. Returns how many changed.
+function recalcTrips() {
+  if (role !== 'freelancer') return 0;
   let n = 0;
   for (const e of entries) {
     if (e.type !== 'trip') continue;
     const rate = rateFor(e.date), amount = tripAmount(e.miles, rate);
-    if (e.rate !== rate || e.amount !== amount) { e.rate = rate; e.amount = amount; await dbPut('entries', e); n++; }
+    if (e.rate !== rate || e.amount !== amount) { e.rate = rate; e.amount = amount; cloud.patchEntry(me.uid, e.id, { rate, amount }).catch(() => {}); n++; }
   }
   return n;
 }
 function renderSettings() {
-  $$('[data-setting]').forEach(inp => { inp.value = settings[inp.dataset.setting] ?? ''; });
+  $('#signedInAs').textContent = `Signed in as ${me.email} · ${role === 'accountant' ? 'Accountant' : 'Freelancer'}`;
+  $('#sBizLabel').textContent = role === 'accountant' ? 'Firm name (optional)' : 'Business name (optional)';
+  $$('[data-setting]').forEach(inp => { inp.value = profile[inp.dataset.setting] ?? (inp.dataset.setting === 'taxRate' ? 15 : ''); });
+  if (role === 'accountant') { $('#myCodeBox2').innerHTML = codeBoxHtml(); return; }
+  const accts = profile.accountants || [];
+  $('#acctList').innerHTML = accts.length
+    ? accts.map(a => `<div class="pending-line"><span>👤 <strong>${esc(a.name || 'Accountant')}</strong></span><button class="btn small danger" data-unlink="${a.uid}">Remove</button></div>`).join('')
+    : '<p class="muted small">No accountant linked yet.</p>';
+  const tags = tagsList();
+  $('#tagManage').innerHTML = tags.length ? tags.map(t => `<span class="chip">#${esc(t)}<button data-rename-tag="${esc(t)}" aria-label="Rename">✎</button><button data-del-tag="${esc(t)}" aria-label="Delete">×</button></span>`).join('') : '<span class="muted small">No tags yet.</span>';
+  const st = starred();
+  $('#starList').innerHTML = EXPENSE_CATS.map(c => `<button type="button" class="star-row ${st.includes(c) ? 'on' : ''}" data-star="${esc(c)}"><span class="st">${st.includes(c) ? '★' : '☆'}</span>${esc(c)}</button>`).join('');
   renderRates();
-  $('#backupInfo').textContent = 'Everything is stored privately on this phone only. Back up regularly, and always before switching phones. ' +
-    (settings.lastBackup ? `Last backup: ${new Date(settings.lastBackup).toLocaleDateString()}.` : 'No backup yet.');
+  renderLegacyImport();
 }
-const blobToDataUrl = b => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(b); });
-async function backup() {
-  toast('Preparing backup…');
-  const receipts = await dbAll('receipts');
-  const out = { app: 'freelance-ledger', version: 1, exportedAt: new Date().toISOString(), settings, entries,
-    receipts: await Promise.all(receipts.map(async r => ({ id: r.id, entryId: r.entryId, type: r.type, name: r.name, data: await blobToDataUrl(r.blob) }))) };
-  const blob = new Blob([JSON.stringify(out)], { type: 'application/json' });
-  await shareOrDownload(blob, `ledger-backup-${today()}.json`, 'Ledger backup');
-  settings.lastBackup = Date.now();
-  await saveSettings();
-  renderSettings();
+async function linkAccountant() {
+  const code = $('#acctCode').value.trim();
+  if (!code) return toast('Enter the code your accountant gave you');
+  try {
+    const found = await cloud.lookupAccountantCode(code);
+    if (!found) return toast('No accountant found with that code');
+    if (found.uid === me.uid) return toast('That\'s your own code');
+    const ids = new Set(profile.accountantIds || []);
+    if (ids.has(found.uid)) return toast('Already linked');
+    ids.add(found.uid);
+    const accountants = [...(profile.accountants || []), { uid: found.uid, name: found.name || 'Accountant' }];
+    await cloud.saveProfile(me.uid, { accountantIds: [...ids], accountants });
+    $('#acctCode').value = '';
+    toast(`Linked to ${found.name || 'your accountant'}`);
+  } catch (err) { toast(errMsg(err)); }
 }
-async function restore(file) {
-  let data;
-  try { data = JSON.parse(await file.text()); } catch { return toast('That file isn\'t a valid backup'); }
-  if (data.app !== 'freelance-ledger' || !Array.isArray(data.entries)) return toast('That file isn\'t a Ledger backup');
-  if (!confirm(`Restore ${data.entries.length} entries and ${data.receipts?.length || 0} receipts? Entries with the same ID will be replaced. Others are kept.`)) return;
-  for (const r of data.receipts || []) {
-    const blob = await (await fetch(r.data)).blob();
-    await dbPut('receipts', { id: r.id, entryId: r.entryId, type: r.type, name: r.name, blob });
-  }
-  for (const e of data.entries) await dbPut('entries', e);
-  if (data.settings) { settings = { ...DEFAULTS, ...data.settings, ...{ lastBackup: settings.lastBackup } }; await saveSettings(); }
-  entries = await dbAll('entries');
-  await recalcTrips();
-  render(); toast('Backup restored');
+async function unlinkAccountant(id) {
+  const a = (profile.accountants || []).find(x => x.uid === id);
+  if (!confirm(`Remove ${a?.name || 'this accountant'}? They will no longer see your entries.`)) return;
+  await cloud.saveProfile(me.uid, { accountantIds: (profile.accountantIds || []).filter(x => x !== id), accountants: (profile.accountants || []).filter(x => x.uid !== id) })
+    .catch(err => toast(errMsg(err)));
+}
+async function renameTag(oldName) {
+  const nn = prompt('Rename tag', oldName)?.trim().replace(/^#/, '');
+  if (!nn || nn === oldName) return;
+  if (tagsList().some(t => lc(t) === lc(nn) && t !== oldName)) return toast('A tag with that name already exists');
+  const tags = tagsList().map(t => (t === oldName ? nn : t)).sort((a, b) => a.localeCompare(b));
+  cloud.saveProfile(me.uid, { tags }).catch(err => toast(errMsg(err)));
+  for (const e of entries) if (e.tags?.includes(oldName)) cloud.patchEntry(me.uid, e.id, { tags: e.tags.map(t => (t === oldName ? nn : t)) }).catch(() => {});
+  toast('Tag renamed');
+}
+async function deleteTag(name) {
+  const used = entries.filter(e => e.tags?.includes(name)).length;
+  if (!confirm(`Delete #${name}?${used ? ` It will be removed from ${used} entr${used === 1 ? 'y' : 'ies'}.` : ''}`)) return;
+  cloud.saveProfile(me.uid, { tags: tagsList().filter(t => t !== name) }).catch(err => toast(errMsg(err)));
+  for (const e of entries) if (e.tags?.includes(name)) cloud.patchEntry(me.uid, e.id, { tags: e.tags.filter(t => t !== name) }).catch(() => {});
+}
+function exportAll() {
+  if (!entries.length) return toast('No entries yet');
+  downloadBlob(new Blob([buildCsv(sorted(entries).reverse())], { type: 'text/csv' }), `ledger-all-entries-${today()}.csv`);
 }
 async function wipe() {
-  if (!confirm('Permanently delete ALL entries and receipts on this phone? This cannot be undone.')) return;
+  if (!confirm('Permanently delete ALL your entries and receipts? This cannot be undone.')) return;
   if (prompt('Type DELETE to confirm') !== 'DELETE') return toast('Cancelled');
-  await dbClear('entries'); await dbClear('receipts');
-  entries = []; render(); toast('All data deleted');
+  for (const e of entries) { for (const r of e.receipts || []) cloud.deleteReceipt(r.path); cloud.removeEntry(me.uid, e.id).catch(() => {}); }
+  entries = []; render(); toast('All entries deleted');
+}
+
+// Entries saved on this phone by the first (no-account) version of the app.
+function openLegacyDb() {
+  return new Promise(res => {
+    if (!self.indexedDB) return res(null);
+    let created = false;
+    const r = indexedDB.open('freelance-ledger');
+    r.onupgradeneeded = () => { created = true; r.transaction.abort(); };
+    r.onsuccess = () => res(created ? null : r.result);
+    r.onerror = () => res(null);
+  });
+}
+const legacyAll = (d, store) => new Promise(res => { try { const q = d.transaction(store).objectStore(store).getAll(); q.onsuccess = () => res(q.result); q.onerror = () => res([]); } catch { res([]); } });
+async function renderLegacyImport() {
+  const box = $('#legacyImport');
+  let done = false; try { done = localStorage.getItem('ledger-legacy-imported-' + me.uid) === '1'; } catch {}
+  if (done || DEMO) { box.innerHTML = ''; return; }
+  const d = await openLegacyDb();
+  const n = d ? (await legacyAll(d, 'entries')).length : 0;
+  d?.close();
+  box.innerHTML = n ? `<div class="nudge">📱 ${n} entr${n === 1 ? 'y' : 'ies'} saved on this phone before accounts.<button class="btn small" id="btnLegacy">Import</button></div>` : '';
+}
+async function importLegacy() {
+  const d = await openLegacyDb(); if (!d) return;
+  const [old, receipts] = [await legacyAll(d, 'entries'), await legacyAll(d, 'receipts')];
+  d.close();
+  const byId = Object.fromEntries(receipts.map(r => [r.id, r]));
+  toast(`Importing ${old.length} entries…`, 20000);
+  const newTags = new Set(tagsList());
+  try {
+    for (const o of old) {
+      const e = { ...o, status: 'final', tags: [], receipts: [] };
+      delete e.receiptIds; delete e.odoStart; delete e.odoEnd;
+      if (o.type !== 'income') {   // client/project moved to tags for expenses and trips
+        for (const t of [o.client, o.project]) if (t) { e.tags.push(t); newTags.add(t); }
+        delete e.client; delete e.project;
+      }
+      for (const rid of o.receiptIds || []) { const r = byId[rid]; if (r) e.receipts.push(await cloud.uploadReceipt(me.uid, e.id, r.blob, r.type, r.name)); }
+      if (e.type === 'trip') { e.rate = rateFor(e.date); e.amount = tripAmount(e.miles, e.rate); }
+      cloud.putEntry(me.uid, e).catch(() => {});
+    }
+    cloud.saveProfile(me.uid, { tags: [...newTags].sort() }).catch(() => {});
+    try { localStorage.setItem('ledger-legacy-imported-' + me.uid, '1'); } catch {}
+    toast(`Imported ${old.length} entries`);
+    renderLegacyImport();
+  } catch (err) { toast('Import stopped: ' + errMsg(err) + '. Try again when online.', 5000); }
+}
+
+// ---------- sign-in flow ----------
+let signUpMode = false;
+function setAuthMode(up) {
+  signUpMode = up;
+  $('#authTitle').textContent = up ? 'Create account' : 'Sign in';
+  $('#authSubmit').textContent = up ? 'Create account' : 'Sign in';
+  $('#authToggle').textContent = up ? 'Have an account? Sign in' : 'New here? Create an account';
+  $('#authPass').autocomplete = up ? 'new-password' : 'current-password';
+  $('#authError').hidden = true;
+}
+async function submitAuth(ev) {
+  ev.preventDefault();
+  const email = $('#authEmail').value.trim(), pass = $('#authPass').value;
+  if (!email || !pass) { $('#authError').textContent = 'Enter your email and password.'; $('#authError').hidden = false; return; }
+  $('#authSubmit').disabled = true;
+  try { await (signUpMode ? cloud.signUp(email, pass) : cloud.signIn(email, pass)); }
+  catch (err) { $('#authError').textContent = errMsg(err); $('#authError').hidden = false; }
+  finally { $('#authSubmit').disabled = false; }
+}
+async function submitRole(ev) {
+  ev.preventDefault();
+  const r = $('input[name=role]:checked', $('#roleForm')).value;
+  const name = $('#roleName').value.trim();
+  if (!name) return toast('Enter your name');
+  const data = { role: r, name, biz: $('#roleBiz').value.trim(), email: me.email, createdAt: Date.now() };
+  if (r === 'freelancer') Object.assign(data, { taxRate: 15, mileRates: DEFAULT_MILE_RATES, tags: [], starredCats: [], accountantIds: [], accountants: [] });
+  if (r === 'accountant') { try { data.code = await cloud.claimAccountantCode(me.uid, name); } catch (err) { return toast(errMsg(err)); } }
+  await cloud.saveProfile(me.uid, data).catch(err => toast(errMsg(err)));
+}
+function teardown() {
+  for (const k of Object.keys(unsubs)) { try { unsubs[k]?.(); } catch {} delete unsubs[k]; }
+  closeEditor();
+  me = profile = role = ledgerId = ledger = null;
+  entries = []; clients = [];
+  document.body.classList.remove('role-freelancer', 'role-accountant');
+}
+function startRole(r) {
+  role = r;
+  document.body.classList.add('role-' + r);
+  buildTabbar();
+  showGate('app');
+  if (r === 'freelancer') {
+    ledgerId = me.uid; ledger = profile;
+    let first = true;
+    unsubs.entries = cloud.watchEntries(me.uid, (list, err) => {
+      if (err) toast(errMsg(err));
+      entries = list;
+      if (first) { first = false; recalcTrips(); }
+      render();
+    });
+    show('home');
+    if (pendingHash) { applyRequest(pendingHash, true); pendingHash = ''; }
+  } else {
+    unsubs.clients = cloud.watchClients(me.uid, (list, err) => { if (err) console.warn(err); onClients(list); });
+    show('clients');
+  }
+}
+function onAuthChange(user) {
+  teardown();
+  me = user;
+  if (!user) { setAuthMode(false); $('#authPass').value = ''; showGate('auth'); return; }
+  showGate('loading');
+  unsubs.profile = cloud.watchProfile(user.uid, (p, err) => {
+    if (err) { toast(errMsg(err)); return; }
+    profile = p;
+    if (!p?.role) { $('#roleForm').reset(); $('#roleForm').dispatchEvent(new Event('change')); showGate('role'); return; }
+    if (!role) startRole(p.role);
+    else {
+      if (role === 'freelancer') ledger = p;
+      if (role === 'accountant' && p.code) cloud.updateAccountantCode?.(p.code, p.name).catch?.(() => {});
+      render();
+    }
+  });
 }
 
 // ---------- events ----------
 function wire() {
-  $$('.tabbar button').forEach(b => b.addEventListener('click', () => show(b.dataset.view)));
+  $('#authForm').addEventListener('submit', submitAuth);
+  $('#authToggle').addEventListener('click', () => setAuthMode(!signUpMode));
+  $('#authForgot').addEventListener('click', async () => {
+    const email = $('#authEmail').value.trim();
+    if (!email) { $('#authError').textContent = 'Enter your email above first.'; $('#authError').hidden = false; return; }
+    try { await cloud.resetPassword(email); toast('Check your email for a reset link', 4000); } catch (err) { toast(errMsg(err)); }
+  });
+  $('#roleForm').addEventListener('submit', submitRole);
+  $('#roleForm').addEventListener('change', () => { $('#roleBizWrap').firstChild.textContent = $('input[name=role]:checked').value === 'accountant' ? 'Firm name (optional) ' : 'Business name (optional) '; });
+
+  $('#tabbar').addEventListener('click', ev => { const b = ev.target.closest('button[data-view]'); if (b) show(b.dataset.view); });
   $('#fab').addEventListener('click', () => openEditor(null));
+  $('#clientSelect').addEventListener('change', ev => selectClient(ev.target.value));
   document.addEventListener('click', ev => {
-    const row = ev.target.closest('.entry[data-id]');
-    if (row) return openEditor(row.dataset.id);
-    const go = ev.target.closest('[data-go]');
-    if (go) { ev.preventDefault(); return show(go.dataset.go); }
-    const nudge = ev.target.closest('[data-nudge]');
-    if (nudge) {
-      if (nudge.dataset.nudge === 'backup') return show('settings');
-      entryFilter = 'noreceipt';
-      $$('#typeChips .chip').forEach(c => c.classList.toggle('on', c.dataset.type === 'noreceipt'));
-      return show('entries');
+    const t = ev.target;
+    const row = t.closest('.entry[data-id]'); if (row) return openEditor(row.dataset.id);
+    const cl = t.closest('[data-client]'); if (cl) { selectClient(cl.dataset.client); return show('review'); }
+    const go = t.closest('[data-go]'); if (go) { ev.preventDefault(); return show(go.dataset.go); }
+    const fl = t.closest('[data-filter]'); if (fl) { setEntryFilter(fl.dataset.filter); return show('entries'); }
+    if (t.closest('[data-share-code]')) {
+      const msg = `I use Freelance Ledger for bookkeeping review. Open ${appUrl()}, create a freelancer account, then go to Settings → My accountant and enter my code: ${profile.code}`;
+      if (navigator.share) return navigator.share({ title: 'Link me as your accountant', text: msg }).catch(() => {});
+      return copyText(msg, 'Invite message copied');
     }
-    if (ev.target.id === 'btnIcsHome') return downloadIcs();
+    if (t.id === 'btnIcsHome') return downloadIcs();
+    if (t.id === 'btnLegacy') return importLegacy();
+    const ul = t.closest('[data-unlink]'); if (ul) return unlinkAccountant(ul.dataset.unlink);
+    const rn = t.closest('[data-rename-tag]'); if (rn) return renameTag(rn.dataset.renameTag);
+    const dt = t.closest('[data-del-tag]'); if (dt) return deleteTag(dt.dataset.delTag);
+    const st = t.closest('[data-star]');
+    if (st) {
+      const c = st.dataset.star, s = new Set(starred());
+      s.has(c) ? s.delete(c) : s.add(c);
+      const list = EXPENSE_CATS.filter(x => s.has(x));
+      ledger = { ...ledger, starredCats: list }; profile = { ...profile, starredCats: list };
+      cloud.saveProfile(me.uid, { starredCats: list }).catch(err => toast(errMsg(err)));
+      return renderSettings();
+    }
   });
   $('#homeYear').addEventListener('change', renderHome);
   $('#search').addEventListener('input', renderEntries);
-  $('#typeChips').addEventListener('click', ev => {
-    const c = ev.target.closest('.chip'); if (!c) return;
-    entryFilter = c.dataset.type;
-    $$('#typeChips .chip').forEach(x => x.classList.toggle('on', x === c));
-    renderEntries();
-  });
+  $('#typeChips').addEventListener('click', ev => { const c = ev.target.closest('.chip'); if (c) { setEntryFilter(c.dataset.type); renderEntries(); } });
 
   // editor
   $('#seg').addEventListener('click', ev => { const b = ev.target.closest('button'); if (b) setType(b.dataset.t); });
-  $('#recentCats').addEventListener('click', ev => {
-    const c = ev.target.closest('[data-cat]'); if (!c) return;
-    $('#eCategory').value = c.dataset.cat; renderRecentCats();
+  $('#starCats').addEventListener('click', ev => { const c = ev.target.closest('[data-cat]'); if (c) { $('#eCategory').value = c.dataset.cat; renderStarChips(); } });
+  $('#eCategory').addEventListener('change', renderStarChips);
+  $('#eAmount').addEventListener('input', () => updateTripCalc());
+  $('#eDate').addEventListener('change', () => updateTripCalc());
+  $('#tripKind').addEventListener('click', ev => { const b = ev.target.closest('button'); if (b) setTripKind(b.dataset.k === 'round'); });
+  $('#eTags').addEventListener('click', async ev => {
+    if (ev.target.id === 'btnNewTag') {
+      const name = await createTag(prompt('New tag name (e.g. Acme, Conference, Q3 shoot)') || '');
+      if (name) { ed.tags.add(name); renderEditorTags(); }
+      return;
+    }
+    const c = ev.target.closest('[data-tag]'); if (!c) return;
+    const t = c.dataset.tag; ed.tags.has(t) ? ed.tags.delete(t) : ed.tags.add(t); renderEditorTags();
   });
-  $('#eCategory').addEventListener('change', renderRecentCats);
-  $('#eAmount').addEventListener('input', updateTripCalc);
-  const odo = () => {
-    const a = num($('#eOdoStart').value), b = num($('#eOdoEnd').value);
-    if (a >= 0 && b > a) { $('#eAmount').value = Math.round((b - a) * 10) / 10; updateTripCalc(); }
-  };
-  $('#eOdoStart').addEventListener('input', odo);
-  $('#eOdoEnd').addEventListener('input', odo);
-  $('#entryForm').addEventListener('submit', ev => { ev.preventDefault(); saveEntry(false); });
-  $('#btnSaveAnother').addEventListener('click', () => saveEntry(true));
+  for (const [inputId, which] of [['#eFrom', 'from'], ['#eTo', 'to']]) {
+    const input = $(inputId);
+    input.addEventListener('focus', () => { sugFor = which; fetchSuggest(input, which); });
+    input.addEventListener('input', () => { sugFor = which; if (ed) ed.legMiles = null; fetchSuggest(input, which); });
+    input.addEventListener('change', () => calcRoute());
+    input.addEventListener('blur', () => setTimeout(() => { if (sugFor === which) hideSuggest(); }, 200));
+    $(which === 'from' ? '#sugFrom' : '#sugTo').addEventListener('mousedown', ev => {
+      const li = ev.target.closest('li[data-i]'); if (!li) return;
+      ev.preventDefault();
+      input.value = sugItems[+li.dataset.i].a;
+      hideSuggest(); maps.endSession();
+      calcRoute();
+      if (which === 'from' && !$('#eTo').value) $('#eTo').focus();
+    });
+  }
+  $('#editorActions').addEventListener('click', ev => { const b = ev.target.closest('[data-action]'); if (b) commitEntry(b.dataset.action); });
+  $('#entryForm').addEventListener('submit', ev => ev.preventDefault());
   $('#btnCancel').addEventListener('click', closeEditor);
   $('#btnDelete').addEventListener('click', deleteEntry);
   for (const id of ['#eCamera', '#eUpload']) $(id).addEventListener('change', async ev => { await addFiles([...ev.target.files]); ev.target.value = ''; });
@@ -766,19 +1204,21 @@ function wire() {
     const rm = ev.target.closest('[data-remove]');
     if (rm) {
       const id = rm.dataset.remove;
-      if (ed.existing.some(r => r.id === id)) { ed.removed.push(id); ed.existing = ed.existing.filter(r => r.id !== id); }
+      const ex = ed.existing.find(r => r.id === id);
+      if (ex) { ed.removed.push(ex); ed.existing = ed.existing.filter(r => r.id !== id); }
       ed.added = ed.added.filter(r => r.id !== id);
       return renderReceiptGrid();
     }
     const th = ev.target.closest('.thumb'); if (!th) return;
     const r = [...ed.existing, ...ed.added].find(x => x.id === th.dataset.rid);
+    if (!r?.url) return;
     if (r.type === 'application/pdf') return window.open(r.url, '_blank');
     $('#viewerImg').src = r.url; $('#viewer').hidden = false;
   });
   $('#viewer').addEventListener('click', () => { $('#viewer').hidden = true; });
 
   // report
-  for (const id of ['#fPeriod', '#fFrom', '#fTo', '#fType', '#fGroup', '#fClient', '#fProject', '#fCategory'])
+  for (const id of ['#fPeriod', '#fFrom', '#fTo', '#fType', '#fGroup', '#fClient', '#fProject', '#fCategory', '#fTag'])
     $(id).addEventListener('change', () => { $('#requestBanner').hidden = true; renderReport(); });
   $('#btnPdf').addEventListener('click', printReport);
   $('#btnCsv').addEventListener('click', shareCsv);
@@ -786,58 +1226,54 @@ function wire() {
   $('#btnApplyLink').addEventListener('click', () => {
     const v = $('#pasteLink').value.trim();
     const qs = v.includes('?') ? v.slice(v.indexOf('?') + 1) : v;
-    if (applyRequest(qs, true)) { $('#pasteLink').value = ''; $('.paste').open = false; }
+    if (applyRequest(qs, true)) { $('#pasteLink').value = ''; $('#pasteCard').open = false; }
     else toast('That doesn\'t look like a request link');
   });
 
   // settings
-  $$('[data-setting]').forEach(inp => inp.addEventListener('change', async () => {
+  $$('[data-setting]').forEach(inp => inp.addEventListener('change', () => {
     const k = inp.dataset.setting;
-    if (inp.hasAttribute('data-num')) {
-      const v = num(inp.value);
-      if (!(v >= 0)) { inp.value = settings[k]; return toast('Enter a number'); }
-      settings[k] = v;
-    } else settings[k] = inp.value.trim();
-    await saveSettings(); toast('Saved');
+    let v = inp.value.trim();
+    if (inp.hasAttribute('data-num')) { v = num(v); if (!(v >= 0)) { inp.value = profile[k] ?? ''; return toast('Enter a number'); } }
+    cloud.saveProfile(me.uid, { [k]: v }).catch(err => toast(errMsg(err)));
+    toast('Saved');
   }));
+  $('#btnLinkAcct').addEventListener('click', linkAccountant);
+  $('#btnAddTag').addEventListener('click', async () => { if (await createTag($('#newTag').value)) { $('#newTag').value = ''; renderSettings(); } });
   $('#rateList').addEventListener('change', saveRatesFromUi);
-  $('#rateList').addEventListener('click', ev => {
-    const b = ev.target.closest('[data-del-rate]'); if (!b) return;
-    b.closest('.rate-row').remove(); saveRatesFromUi();
-  });
+  $('#rateList').addEventListener('click', ev => { const b = ev.target.closest('[data-del-rate]'); if (b) { b.closest('.rate-row').remove(); saveRatesFromUi(); } });
   $('#btnAddRate').addEventListener('click', () => {
-    const last = [...settings.mileRates].sort((a, b) => a.from.localeCompare(b.from)).at(-1);
-    const nextYear = String(+last.from.slice(0, 4) + 1) + '-01-01';
-    settings.mileRates = [...settings.mileRates, { from: nextYear, rate: last.rate }];
-    saveSettings(); renderRates(); toast('Set the new start date and rate');
+    const last = [...mileRates()].sort((a, b) => a.from.localeCompare(b.from)).at(-1);
+    const mr = [...mileRates(), { from: `${+last.from.slice(0, 4) + 1}-01-01`, rate: last.rate }];
+    ledger = { ...ledger, mileRates: mr };
+    cloud.saveProfile(me.uid, { mileRates: mr }).catch(err => toast(errMsg(err)));
+    renderRates(); toast('Set the new start date and rate');
   });
-  $('#eDate').addEventListener('change', updateTripCalc);
   $('#btnIcs').addEventListener('click', downloadIcs);
-  $('#btnBackup').addEventListener('click', backup);
-  $('#restoreFile').addEventListener('change', ev => { if (ev.target.files[0]) restore(ev.target.files[0]); ev.target.value = ''; });
+  $('#btnExportAll').addEventListener('click', exportAll);
   $('#btnWipe').addEventListener('click', wipe);
-  $('#btnShareRequestPage').addEventListener('click', async () => {
-    const url = appUrl() + 'request.html';
-    if (navigator.share) { try { await navigator.share({ title: 'Request a report', url }); return; } catch (e) { if (e.name === 'AbortError') return; } }
-    copyText(url);
-  });
+  $('#btnSignOut').addEventListener('click', () => { if (confirm('Sign out?')) cloud.signOut(); });
   window.addEventListener('hashchange', handleHash);
 }
 
 // ---------- start ----------
+const DEMO = new URLSearchParams(location.search).has('demo');
 (async function init() {
-  wire();
+  if (location.hash.startsWith('#report')) handleHash();
+  if (!DEMO && !FIREBASE_CONFIG) { showGate('setup'); return; }
   try {
-    const s = await dbGet('meta', 'settings');
-    if (s) { delete s.key; delete s.mileRate; settings = { ...DEFAULTS, ...s }; }
-    if (!settings.mileRates?.length) settings.mileRates = DEFAULT_MILE_RATES;
-    entries = await dbAll('entries');
-    await recalcTrips();
+    [cloud, maps] = DEMO
+      ? await Promise.all([import('./setup/cloud-fake.js'), import('./setup/maps-fake.js')])
+      : await Promise.all([import('./cloud.js'), import('./maps.js')]);
   } catch (err) {
     console.error(err);
-    toast('Storage is unavailable. Private browsing may block saving.', 6000);
+    showGate('setup');
+    $('#gateSetup p').textContent = 'Couldn\'t load the app. Check your internet connection and reload.';
+    return;
   }
-  show('home');
-  handleHash();
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+  wire();
+  setAuthMode(false);
+  cloud.onAuth(onAuthChange);
+  if (DEMO) window.__ledger = { get entries() { return entries; }, get profile() { return profile; }, get ledger() { return ledger; }, openEditor, commitEntry, show, selectClient, rateFor, cloud };
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
