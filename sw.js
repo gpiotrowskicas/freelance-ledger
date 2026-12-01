@@ -1,5 +1,5 @@
 // Offline support: serve the app (and the Firebase library) from cache, refresh in the background.
-const CACHE = 'ledger-v3';
+const CACHE = 'ledger-v4';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'cloud.js', 'maps.js', 'request.html', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {

@@ -27,10 +27,10 @@ const TYPE_LABEL = { income: 'Income', expense: 'Expense', trip: 'Mileage' };
 const STATUS_LABEL = { submitted: 'With accountant', approved: 'Approved', rejected: 'Sent back' };
 const DEFAULT_MILE_RATES = [{ from: '2026-01-01', rate: 0.725 }, { from: '2026-07-01', rate: 0.76 }];
 const TABS = {
-  freelancer: [['home', '◎', 'Overview'], ['entries', '☰', 'Entries'], ['report', '▤', 'Report'], ['settings', '⚙', 'Settings']],
-  accountant: [['clients', '◎', 'Clients'], ['review', '✓', 'Review'], ['entries', '☰', 'Entries'], ['report', '▤', 'Report'], ['settings', '⚙', 'Settings']],
+  freelancer: [['home', '◎', 'Overview'], ['entries', '☰', 'Entries'], ['report', '▤', 'Report'], ['info', 'ⓘ', 'Info'], ['settings', '⚙', 'Settings']],
+  accountant: [['clients', '◎', 'Clients'], ['review', '✓', 'Review'], ['entries', '☰', 'Entries'], ['report', '▤', 'Report'], ['info', 'ⓘ', 'Info'], ['settings', '⚙', 'Settings']],
 };
-const TITLES = { home: 'Overview', entries: 'Entries', report: 'Report', settings: 'Settings', clients: 'Clients', review: 'Review' };
+const TITLES = { home: 'Overview', entries: 'Entries', report: 'Report', settings: 'Settings', clients: 'Clients', review: 'Review', info: 'What counts' };
 
 // Counted in totals: all income, plus expenses/trips added directly or approved.
 const counts = e => e.type === 'income' || !e.status || e.status === 'final' || e.status === 'approved';
@@ -48,11 +48,16 @@ const pendingByClient = {};
 const unsubs = {};
 let currentView = 'home';
 let pendingHash = '';
+let sentInvites = [];   // accountant: client emails invited, not yet accepted
+let myInvites = [];     // freelancer: accountants asking to link
 
 const L = () => ledger || {};
 const tagsList = () => L().tags || [];
 const starred = () => L().starredCats || [];
-const mileRates = () => (L().mileRates?.length ? L().mileRates : DEFAULT_MILE_RATES);
+// Mileage rates are set by the accountant (saved on their profile and copied to each client's).
+const myRates = () => (profile?.mileRates?.length ? profile.mileRates : DEFAULT_MILE_RATES);
+const mileRates = () => (role === 'accountant' ? myRates() : L().mileRates?.length ? L().mileRates : DEFAULT_MILE_RATES);
+const sameRates = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
 function rateFor(date) {
   const list = [...mileRates()].sort((a, b) => a.from.localeCompare(b.from));
   let r = list[0];
@@ -85,7 +90,7 @@ function show(view) {
   document.body.classList.add('on-' + view);
   $('#viewTitle').textContent = TITLES[view];
   $('#fab').hidden = role !== 'freelancer' || !['home', 'entries'].includes(view);
-  $('#clientBar').hidden = role !== 'accountant' || ['clients', 'settings'].includes(view) || !clients.length;
+  $('#clientBar').hidden = role !== 'accountant' || ['clients', 'settings', 'info'].includes(view) || !clients.length;
   render();
   window.scrollTo(0, 0);
 }
@@ -204,6 +209,7 @@ function renderHome() {
     <p class="muted small">Rough estimate for planning only, not tax advice. Items waiting for your accountant aren't included.</p>`;
 
   const nudges = [];
+  for (const inv of myInvites) nudges.push(inviteHtml(inv));
   const rejected = entries.filter(e => e.status === 'rejected').length;
   if (rejected) nudges.push(`<div class="nudge">↩️ Your accountant sent back ${rejected} item${rejected > 1 ? 's' : ''}<button class="btn small" data-filter="rejected">Fix</button></div>`);
   const missing = entries.filter(e => e.type === 'expense' && !e.receipts?.length).length;
@@ -242,10 +248,11 @@ function codeBoxHtml() {
 }
 function renderClients() {
   $('#myCodeBox').innerHTML = codeBoxHtml();
+  renderInviteList();
   $('#clientsList').innerHTML = clients.length
     ? `<ul class="entry-list">${clients.map(c => {
         const n = pendingByClient[c.uid] || 0;
-        return `<li class="entry client-row" data-client="${c.uid}"><div class="e-main"><div class="e-title">${esc(c.name || 'Unnamed client')}</div><div class="e-sub">${esc(c.biz || '')}</div></div><span class="badge ${n ? '' : 'zero'}">${n ? n + ' to review' : 'Up to date'}</span></li>`;
+        return `<li class="entry client-row" data-client="${c.uid}"><div class="e-main"><div class="e-title">${esc(c.name || 'Unnamed client')}</div><div class="e-sub">${esc([c.biz, c.email].filter(Boolean).join(' · '))}</div></div><span class="badge ${n ? '' : 'zero'}">${n ? n + ' to review' : 'Up to date'}</span></li>`;
       }).join('')}</ul>`
     : `<div class="card empty">No clients yet. Share your code below to get started.</div>`;
 }
@@ -266,7 +273,8 @@ function selectClient(id) {
   try { localStorage.setItem('ledger-client', id); } catch {}
   unsubs.entries?.();
   entries = [];
-  unsubs.entries = cloud.watchEntries(id, (list, err) => { if (err) toast(errMsg(err)); entries = list; render(); });
+  let first = true;
+  unsubs.entries = cloud.watchEntries(id, (list, err) => { if (err) toast(errMsg(err)); entries = list; if (first) { first = false; recalcTrips(); } render(); });
   $('#clientSelect').value = id;
   render();
 }
@@ -280,7 +288,8 @@ function onClients(list) {
     let saved = null; try { saved = localStorage.getItem('ledger-client'); } catch {}
     selectClient(clients.some(c => c.uid === saved) ? saved : clients[0]?.uid);
   }
-  $('#clientBar').hidden = !clients.length || ['clients', 'settings'].includes(currentView);
+  $('#clientBar').hidden = !clients.length || ['clients', 'settings', 'info'].includes(currentView);
+  pushRatesToClients();
   render();
 }
 
@@ -403,7 +412,15 @@ function setType(t, category) {
   $('#catFields').hidden = trip;
   $('#clientFields').hidden = t !== 'income';
   $('#vendorLabel').hidden = t !== 'expense';
-  $('#notesLabel').textContent = trip ? 'Trip purpose' : 'Notes';
+  const ex = t === 'expense', q = s => ` <span class="q">(${s})</span>`;
+  $('#amountLabel').hidden = trip;
+  $('#amountLabel').innerHTML = 'Amount' + (ex ? q('how much did you spend?') : '');
+  $('#dateLabel').innerHTML = 'Date' + (ex ? q('when did you spend it?') : '');
+  $('#catLabel').innerHTML = 'Category' + (ex ? q('what did you spend it on?') : '');
+  $('#notesLabel').innerHTML = trip ? 'Trip purpose' : 'Notes' + (ex ? q('anything else we should know?') : '');
+  $('#receiptsWrap').hidden = trip;
+  if (trip && ed?.isNew && ed.mode === 'own' && !$('#eFrom').value && homeAddr()) $('#eFrom').value = homeAddr();
+  if (trip) renderHomeChips();
   $('#eNotes').placeholder = trip ? 'e.g. Client meeting at Acme' : t === 'income' ? 'Invoice #, what it was for…' : 'Business purpose, who attended…';
   if (!trip) fillCategorySelect(t, category);
   if (ed) renderEditorActions();
@@ -496,16 +513,28 @@ function recentAddresses() {
   for (const e of sorted(entries)) for (const a of [e.fromAddr, e.toAddr]) if (a && !seen.has(lc(a))) seen.set(lc(a), a);
   return [...seen.values()];
 }
+// Saved home address: 🏠 buttons under each trip address.
+const homeAddr = () => (L().homeAddr || '').trim();
+function renderHomeChips() {
+  const home = homeAddr();
+  for (const [which, input, box] of [['from', '#eFrom', '#homeFrom'], ['to', '#eTo', '#homeTo']]) {
+    const v = $(input).value.trim();
+    $(box).innerHTML = home
+      ? (lc(v) === lc(home) ? '' : `<button type="button" class="chip" data-home-use="${which}">🏠 Home</button>`)
+      : (v && role === 'freelancer' ? `<button type="button" class="chip" data-home-save="${which}">🏠 Save as my home</button>` : '');
+  }
+}
 function hideSuggest() { $('#sugFrom').hidden = true; $('#sugTo').hidden = true; sugFor = null; }
 const fetchSuggest = debounce(async (input, which) => {
   const q = input.value.trim();
-  const recent = recentAddresses().filter(a => !q || lc(a).includes(lc(q))).slice(0, 3);
+  const home = homeAddr();
+  const recent = [...(home ? [home] : []), ...recentAddresses().filter(a => lc(a) !== lc(home))].filter(a => !q || lc(a).includes(lc(q))).slice(0, 3);
   let remote = [];
   if (q.length >= 3) { try { remote = await maps.suggest(q); } catch (err) { console.warn(err); } }
   if (sugFor !== which) return;
   sugItems = [...recent.map(a => ({ a, recent: true })), ...remote.filter(a => !recent.some(r => lc(r) === lc(a))).map(a => ({ a }))].slice(0, 6);
   const ul = which === 'from' ? $('#sugFrom') : $('#sugTo');
-  ul.innerHTML = sugItems.map((s, i) => `<li data-i="${i}">${esc(s.a)}${s.recent ? '<small>Recent</small>' : ''}</li>`).join('');
+  ul.innerHTML = sugItems.map((s, i) => `<li data-i="${i}">${esc(s.a)}${s.recent ? `<small>${lc(s.a) === lc(home) ? '🏠 Home' : 'Recent'}</small>` : ''}</li>`).join('');
   ul.hidden = !sugItems.length;
 }, 250);
 
@@ -673,7 +702,7 @@ function currentFilters() {
 }
 function inFilter(e, f) {
   return e.date >= f.from && e.date <= f.to &&
-    (!f.type || e.type === f.type) &&
+    (!f.type || e.type === f.type || (f.type === 'spend' && e.type !== 'income')) &&
     (!f.client || lc(e.client).includes(lc(f.client))) &&
     (!f.project || lc(e.project).includes(lc(f.project))) &&
     (!f.category || lc(e.category).includes(lc(f.category))) &&
@@ -728,7 +757,7 @@ function groupTableHtml(list, group, forPrint) {
 }
 function filterSummary(f) {
   const parts = [];
-  if (f.type) parts.push(TYPE_LABEL[f.type] + ' only');
+  if (f.type) parts.push(f.type === 'spend' ? 'Expenses & mileage' : TYPE_LABEL[f.type] + ' only');
   if (f.tag) parts.push('Tag: #' + f.tag);
   if (f.client) parts.push('Client: ' + f.client);
   if (f.project) parts.push('Project: ' + f.project);
@@ -875,7 +904,7 @@ function applyRequest(qs, fromLink) {
   $('#fPeriod').value = [...$('#fPeriod').options].some(o => o.value === period) ? period : 'ytd';
   $('#fFrom').value = p.get('from') || '';
   $('#fTo').value = p.get('to') || '';
-  $('#fType').value = ['income', 'expense', 'trip'].includes(p.get('type')) ? p.get('type') : '';
+  $('#fType').value = ['income', 'expense', 'trip', 'spend'].includes(p.get('type')) ? p.get('type') : '';
   $('#fGroup').value = GROUP_KEY[p.get('group')] ? p.get('group') : 'category';
   for (const k of ['client', 'project', 'category', 'tag']) setSel('#f' + k[0].toUpperCase() + k.slice(1), p.get(k));
   if (fromLink) {
@@ -885,6 +914,17 @@ function applyRequest(qs, fromLink) {
   }
   renderReport();
   return true;
+}
+// Overview tile → report for that year (income, expenses & mileage, or everything).
+function openYearReport(type) {
+  const y = $('#homeYear').value || String(new Date().getFullYear());
+  const now = new Date().getFullYear();
+  $('#fPeriod').value = +y === now ? 'ytd' : +y === now - 1 ? 'lastyear' : 'custom';
+  $('#fFrom').value = `${y}-01-01`; $('#fTo').value = `${y}-12-31`;
+  for (const id of ['#fClient', '#fProject', '#fCategory', '#fTag']) $(id).value = '';
+  $('#fType').value = type; $('#fGroup').value = 'category';
+  $('#requestBanner').hidden = true;
+  show('report');
 }
 function handleHash() {
   if (!location.hash.startsWith('#report')) return;
@@ -904,6 +944,13 @@ function rateRange(list, i) {
 }
 function renderRates() {
   const list = [...mileRates()].sort((a, b) => a.from.localeCompare(b.from));
+  if (role !== 'accountant') {
+    const names = (profile.accountants || []).map(a => a.name).filter(Boolean);
+    $('#rateSource').textContent = names.length ? `Set by your accountant (${names.join(', ')}).` : 'Standard IRS rates. Once you link an accountant, they set these.';
+    $('#rateList').innerHTML = list.map((r, i) => `<div class="rate-row ro"><span>${rateRange(list, i)}</span><strong>$${r.rate.toFixed(3).replace(/0$/, '')}</strong></div>`).join('');
+    return;
+  }
+  $('#rateSource').textContent = 'These rates apply to all your clients\' trips.';
   $('#rateList').innerHTML = list.map((r, i) => `<div class="rate-row">
       <span>${rateRange(list, i)}</span>
       <input type="date" value="${r.from}" aria-label="Starts on">
@@ -915,21 +962,32 @@ async function saveRatesFromUi() {
   const rows = $$('#rateList .rate-row').map(row => { const [d, r] = $$('input', row); return { from: d.value, rate: num(r.value) }; });
   if (rows.some(r => !r.from || !(r.rate > 0))) return toast('Each rate needs a start date and an amount');
   if (new Set(rows.map(r => r.from)).size !== rows.length) return toast('Two rates can\'t start on the same date');
-  const mr = rows.sort((a, b) => a.from.localeCompare(b.from));
-  ledger = { ...ledger, mileRates: mr };
+  applyRates(rows.sort((a, b) => a.from.localeCompare(b.from)));
+}
+// Accountant: save the rate schedule, copy it to every client, and recalculate the open client's trips.
+function applyRates(mr, msg) {
+  profile = { ...profile, mileRates: mr };
   cloud.saveProfile(me.uid, { mileRates: mr }).catch(err => toast(errMsg(err)));
+  pushRatesToClients();
   const n = recalcTrips();
   renderRates();
-  toast(n ? `Saved. ${n} trip${n === 1 ? '' : 's'} recalculated.` : 'Saved');
+  toast(msg || (n ? `Saved. ${n} trip${n === 1 ? '' : 's'} recalculated.` : 'Saved. Applies to all your clients.'));
 }
-// Re-apply the rate schedule to my trips. Returns how many changed.
+function pushRatesToClients() {
+  if (role !== 'accountant') return;
+  for (const c of clients) if (!sameRates(c.mileRates, myRates())) {
+    c.mileRates = myRates();
+    cloud.saveProfile(c.uid, { mileRates: myRates() }).catch(err => console.warn('rates', c.uid, err));
+  }
+}
+// Re-apply the rate schedule to the open books' trips. Returns how many changed.
 function recalcTrips() {
-  if (role !== 'freelancer') return 0;
+  if (!ledgerId) return 0;
   let n = 0;
   for (const e of entries) {
     if (e.type !== 'trip') continue;
     const rate = rateFor(e.date), amount = tripAmount(e.miles, rate);
-    if (e.rate !== rate || e.amount !== amount) { e.rate = rate; e.amount = amount; cloud.patchEntry(me.uid, e.id, { rate, amount }).catch(() => {}); n++; }
+    if (e.rate !== rate || e.amount !== amount) { e.rate = rate; e.amount = amount; cloud.patchEntry(ledgerId, e.id, { rate, amount }).catch(() => {}); n++; }
   }
   return n;
 }
@@ -937,17 +995,30 @@ function renderSettings() {
   $('#signedInAs').textContent = `Signed in as ${me.email} · ${role === 'accountant' ? 'Accountant' : 'Freelancer'}`;
   $('#sBizLabel').textContent = role === 'accountant' ? 'Firm name (optional)' : 'Business name (optional)';
   $$('[data-setting]').forEach(inp => { inp.value = profile[inp.dataset.setting] ?? (inp.dataset.setting === 'taxRate' ? 15 : ''); });
+  renderStarSettings();
+  renderRates();
   if (role === 'accountant') { $('#myCodeBox2').innerHTML = codeBoxHtml(); return; }
+  renderMyInvites();
   const accts = profile.accountants || [];
   $('#acctList').innerHTML = accts.length
     ? accts.map(a => `<div class="pending-line"><span>👤 <strong>${esc(a.name || 'Accountant')}</strong></span><button class="btn small danger" data-unlink="${a.uid}">Remove</button></div>`).join('')
     : '<p class="muted small">No accountant linked yet.</p>';
   const tags = tagsList();
   $('#tagManage').innerHTML = tags.length ? tags.map(t => `<span class="chip">#${esc(t)}<button data-rename-tag="${esc(t)}" aria-label="Rename">✎</button><button data-del-tag="${esc(t)}" aria-label="Delete">×</button></span>`).join('') : '<span class="muted small">No tags yet.</span>';
+  renderLegacyImport();
+}
+// Starred categories belong to a freelancer's books. Accountants can set them for each client.
+function renderStarSettings() {
+  const acct = role === 'accountant';
+  if (acct) {
+    $('#starClient').innerHTML = clients.map(c => `<option value="${c.uid}">${esc(c.name || 'Unnamed')}</option>`).join('');
+    $('#starClient').value = ledgerId || '';
+    $('#starTitle').textContent = 'Favorite categories by client';
+    $('#starHelp').textContent = clients.length ? `Starred categories show first for ${L().name || 'this client'}, on their phone and yours.` : 'Add a client first.';
+    if (!clients.length) { $('#starList').innerHTML = ''; return; }
+  }
   const st = starred();
   $('#starList').innerHTML = EXPENSE_CATS.map(c => `<button type="button" class="star-row ${st.includes(c) ? 'on' : ''}" data-star="${esc(c)}"><span class="st">${st.includes(c) ? '★' : '☆'}</span>${esc(c)}</button>`).join('');
-  renderRates();
-  renderLegacyImport();
 }
 async function linkAccountant() {
   const code = $('#acctCode').value.trim();
@@ -964,6 +1035,44 @@ async function linkAccountant() {
     $('#acctCode').value = '';
     toast(`Linked to ${found.name || 'your accountant'}`);
   } catch (err) { toast(errMsg(err)); }
+}
+// ----- invites -----
+const inviteHtml = inv => `<div class="nudge invite"><span>📨 <strong>${esc(inv.accountantName)}</strong> wants to be your accountant. They'd see and edit your entries and approve what you send.</span>
+  <span class="actions"><button class="btn small primary" data-accept-inv="${esc(inv.id)}">Accept</button><button class="btn small" data-decline-inv="${esc(inv.id)}">Decline</button></span></div>`;
+function renderMyInvites() { $('#myInvites').innerHTML = myInvites.map(inviteHtml).join(''); }
+async function acceptInvite(id) {
+  const inv = myInvites.find(x => x.id === id); if (!inv) return;
+  const ids = new Set(profile.accountantIds || []);
+  try {
+    if (!ids.has(inv.accountantUid)) {
+      ids.add(inv.accountantUid);
+      await cloud.saveProfile(me.uid, { accountantIds: [...ids], accountants: [...(profile.accountants || []), { uid: inv.accountantUid, name: inv.accountantName }] });
+    }
+    await cloud.deleteInvite(id);
+    toast(`Linked to ${inv.accountantName}`);
+  } catch (err) { toast(errMsg(err)); }
+}
+async function declineInvite(id) {
+  const inv = myInvites.find(x => x.id === id);
+  if (!confirm(`Decline ${inv?.accountantName || 'this accountant'}'s request?`)) return;
+  cloud.deleteInvite(id).catch(err => toast(errMsg(err)));
+}
+async function sendInvite() {
+  const email = lc($('#inviteEmail').value);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return toast('Enter your client\'s email address');
+  if (email === lc(me.email)) return toast('That\'s your own email');
+  if (clients.some(c => lc(c.email) === email)) return toast('They\'re already your client');
+  if (sentInvites.some(i => i.email === email)) return toast('Already added. Waiting for them to accept.');
+  try {
+    await cloud.inviteClient(me.uid, profile.biz ? `${profile.name} (${profile.biz})` : profile.name, email);
+    $('#inviteEmail').value = '';
+    toast('Added. Ask them to open the app and tap Accept.', 3500);
+  } catch (err) { toast(errMsg(err)); }
+}
+function renderInviteList() {
+  const open = sentInvites.filter(i => !clients.some(c => lc(c.email) === i.email));
+  $('#inviteList').innerHTML = open.length ? `<div class="muted small">Waiting to accept:</div>` + open.map(i =>
+    `<div class="pending-line"><span>✉️ ${esc(i.email)}</span><button class="btn small" data-cancel-inv="${esc(i.id)}">Cancel</button></div>`).join('') : '';
 }
 async function unlinkAccountant(id) {
   const a = (profile.accountants || []).find(x => x.uid === id);
@@ -1069,15 +1178,15 @@ async function submitRole(ev) {
   const name = $('#roleName').value.trim();
   if (!name) return toast('Enter your name');
   const data = { role: r, name, biz: $('#roleBiz').value.trim(), email: me.email, createdAt: Date.now() };
-  if (r === 'freelancer') Object.assign(data, { taxRate: 15, mileRates: DEFAULT_MILE_RATES, tags: [], starredCats: [], accountantIds: [], accountants: [] });
-  if (r === 'accountant') { try { data.code = await cloud.claimAccountantCode(me.uid, name); } catch (err) { return toast(errMsg(err)); } }
+  if (r === 'freelancer') Object.assign(data, { taxRate: 15, tags: [], starredCats: [], accountantIds: [], accountants: [] });
+  if (r === 'accountant') { data.mileRates = DEFAULT_MILE_RATES; try { data.code = await cloud.claimAccountantCode(me.uid, name); } catch (err) { return toast(errMsg(err)); } }
   await cloud.saveProfile(me.uid, data).catch(err => toast(errMsg(err)));
 }
 function teardown() {
   for (const k of Object.keys(unsubs)) { try { unsubs[k]?.(); } catch {} delete unsubs[k]; }
   closeEditor();
   me = profile = role = ledgerId = ledger = null;
-  entries = []; clients = [];
+  entries = []; clients = []; sentInvites = []; myInvites = [];
   document.body.classList.remove('role-freelancer', 'role-accountant');
 }
 function startRole(r) {
@@ -1088,6 +1197,7 @@ function startRole(r) {
   if (r === 'freelancer') {
     ledgerId = me.uid; ledger = profile;
     let first = true;
+    unsubs.myInv = cloud.watchMyInvites(lc(me.email), (list, err) => { if (err) console.warn(err); myInvites = list; render(); });
     unsubs.entries = cloud.watchEntries(me.uid, (list, err) => {
       if (err) toast(errMsg(err));
       entries = list;
@@ -1098,6 +1208,7 @@ function startRole(r) {
     if (pendingHash) { applyRequest(pendingHash, true); pendingHash = ''; }
   } else {
     unsubs.clients = cloud.watchClients(me.uid, (list, err) => { if (err) console.warn(err); onClients(list); });
+    unsubs.sentInv = cloud.watchSentInvites(me.uid, (list, err) => { if (err) console.warn(err); sentInvites = list; if (currentView === 'clients') renderClients(); });
     show('clients');
   }
 }
@@ -1112,7 +1223,7 @@ function onAuthChange(user) {
     if (!p?.role) { $('#roleForm').reset(); $('#roleForm').dispatchEvent(new Event('change')); showGate('role'); return; }
     if (!role) startRole(p.role);
     else {
-      if (role === 'freelancer') ledger = p;
+      if (role === 'freelancer') { const old = ledger?.mileRates; ledger = p; if (!sameRates(old, p.mileRates)) recalcTrips(); }
       if (role === 'accountant' && p.code) cloud.updateAccountantCode?.(p.code, p.name).catch?.(() => {});
       render();
     }
@@ -1133,6 +1244,7 @@ function wire() {
 
   $('#tabbar').addEventListener('click', ev => { const b = ev.target.closest('button[data-view]'); if (b) show(b.dataset.view); });
   $('#fab').addEventListener('click', () => openEditor(null));
+  $('#view-home .stats').addEventListener('click', ev => { const b = ev.target.closest('[data-report]'); if (b) openYearReport(b.dataset.report); });
   $('#clientSelect').addEventListener('change', ev => selectClient(ev.target.value));
   document.addEventListener('click', ev => {
     const t = ev.target;
@@ -1147,6 +1259,10 @@ function wire() {
     }
     if (t.id === 'btnIcsHome') return downloadIcs();
     if (t.id === 'btnLegacy') return importLegacy();
+    const ai = t.closest('[data-accept-inv]'); if (ai) return acceptInvite(ai.dataset.acceptInv);
+    const di = t.closest('[data-decline-inv]'); if (di) return declineInvite(di.dataset.declineInv);
+    const ci = t.closest('[data-cancel-inv]'); if (ci) return cloud.deleteInvite(ci.dataset.cancelInv).catch(err => toast(errMsg(err)));
+    if (t.id === 'btnInvite') return sendInvite();
     const ul = t.closest('[data-unlink]'); if (ul) return unlinkAccountant(ul.dataset.unlink);
     const rn = t.closest('[data-rename-tag]'); if (rn) return renameTag(rn.dataset.renameTag);
     const dt = t.closest('[data-del-tag]'); if (dt) return deleteTag(dt.dataset.delTag);
@@ -1155,8 +1271,11 @@ function wire() {
       const c = st.dataset.star, s = new Set(starred());
       s.has(c) ? s.delete(c) : s.add(c);
       const list = EXPENSE_CATS.filter(x => s.has(x));
-      ledger = { ...ledger, starredCats: list }; profile = { ...profile, starredCats: list };
-      cloud.saveProfile(me.uid, { starredCats: list }).catch(err => toast(errMsg(err)));
+      if (!ledgerId) return;
+      ledger = { ...ledger, starredCats: list };
+      if (role === 'freelancer') profile = { ...profile, starredCats: list };
+      else { const c = clients.find(x => x.uid === ledgerId); if (c) c.starredCats = list; }
+      cloud.saveProfile(ledgerId, { starredCats: list }).catch(err => toast(errMsg(err)));
       return renderSettings();
     }
   });
@@ -1184,14 +1303,25 @@ function wire() {
     const input = $(inputId);
     input.addEventListener('focus', () => { sugFor = which; fetchSuggest(input, which); });
     input.addEventListener('input', () => { sugFor = which; if (ed) ed.legMiles = null; fetchSuggest(input, which); });
-    input.addEventListener('change', () => calcRoute());
+    input.addEventListener('change', () => { calcRoute(); renderHomeChips(); });
+    input.addEventListener('input', renderHomeChips);
+    $(which === 'from' ? '#homeFrom' : '#homeTo').addEventListener('click', ev => {
+      const use = ev.target.closest('[data-home-use]'), save = ev.target.closest('[data-home-save]');
+      if (use) { input.value = homeAddr(); if (ed) ed.legMiles = null; hideSuggest(); calcRoute(); renderHomeChips(); }
+      if (save) {
+        const a = input.value.trim(); if (!a) return;
+        ledger = { ...ledger, homeAddr: a }; profile = { ...profile, homeAddr: a };
+        cloud.saveProfile(me.uid, { homeAddr: a }).catch(err => toast(errMsg(err)));
+        renderHomeChips(); toast('Saved as your home. Change it in Settings → Trips.');
+      }
+    });
     input.addEventListener('blur', () => setTimeout(() => { if (sugFor === which) hideSuggest(); }, 200));
     $(which === 'from' ? '#sugFrom' : '#sugTo').addEventListener('mousedown', ev => {
       const li = ev.target.closest('li[data-i]'); if (!li) return;
       ev.preventDefault();
       input.value = sugItems[+li.dataset.i].a;
       hideSuggest(); maps.endSession();
-      calcRoute();
+      calcRoute(); renderHomeChips();
       if (which === 'from' && !$('#eTo').value) $('#eTo').focus();
     });
   }
@@ -1243,15 +1373,14 @@ function wire() {
   $('#rateList').addEventListener('change', saveRatesFromUi);
   $('#rateList').addEventListener('click', ev => { const b = ev.target.closest('[data-del-rate]'); if (b) { b.closest('.rate-row').remove(); saveRatesFromUi(); } });
   $('#btnAddRate').addEventListener('click', () => {
-    const last = [...mileRates()].sort((a, b) => a.from.localeCompare(b.from)).at(-1);
-    const mr = [...mileRates(), { from: `${+last.from.slice(0, 4) + 1}-01-01`, rate: last.rate }];
-    ledger = { ...ledger, mileRates: mr };
-    cloud.saveProfile(me.uid, { mileRates: mr }).catch(err => toast(errMsg(err)));
-    renderRates(); toast('Set the new start date and rate');
+    const last = [...myRates()].sort((a, b) => a.from.localeCompare(b.from)).at(-1);
+    applyRates([...myRates(), { from: `${+last.from.slice(0, 4) + 1}-01-01`, rate: last.rate }], 'Set the new start date and rate');
   });
   $('#btnIcs').addEventListener('click', downloadIcs);
   $('#btnExportAll').addEventListener('click', exportAll);
   $('#btnWipe').addEventListener('click', wipe);
+  $('#inviteEmail').addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); sendInvite(); } });
+  $('#starClient').addEventListener('change', ev => { selectClient(ev.target.value); renderSettings(); });
   $('#btnSignOut').addEventListener('click', () => { if (confirm('Sign out?')) cloud.signOut(); });
   window.addEventListener('hashchange', handleHash);
 }

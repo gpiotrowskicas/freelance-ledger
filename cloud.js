@@ -62,3 +62,13 @@ export async function lookupAccountantCode(code) {
 }
 export const watchClients = (uid, cb) =>
   onSnapshot(query(collection(db, 'users'), where('accountantIds', 'array-contains', uid)), s => cb(s.docs.map(d => ({ uid: d.id, ...d.data() }))), err => cb([], err));
+
+// Client invites: an accountant adds a client by email; the client accepts in the app.
+const inviteId = (acct, email) => `${acct}_${email.replace(/\//g, '_')}`;
+export const inviteClient = (acct, name, email) =>
+  setDoc(doc(db, 'invites', inviteId(acct, email)), { email, accountantUid: acct, accountantName: name || 'Accountant', createdAt: Date.now() });
+const watchInvites = (field, value, cb) =>
+  onSnapshot(query(collection(db, 'invites'), where(field, '==', value)), s => cb(s.docs.map(d => ({ id: d.id, ...d.data() }))), err => cb([], err));
+export const watchSentInvites = (uid, cb) => watchInvites('accountantUid', uid, cb);
+export const watchMyInvites = (email, cb) => watchInvites('email', email, cb);
+export const deleteInvite = id => deleteDoc(doc(db, 'invites', id));

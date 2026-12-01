@@ -71,9 +71,9 @@
   <section id="view-home" class="view">
     <div class="year-row"><select id="homeYear" aria-label="Year"></select></div>
     <div class="stats">
-      <div class="stat income"><span>Income</span><strong id="statIncome">$0</strong></div>
-      <div class="stat expense"><span>Expenses</span><strong id="statExpense">$0</strong><small id="statMileage"></small></div>
-      <div class="stat net"><span>Net profit</span><strong id="statNet">$0</strong></div>
+      <button type="button" class="stat income tile-link" data-report="income"><span>Income</span><strong id="statIncome">$0</strong><span class="go">See report ›</span></button>
+      <button type="button" class="stat expense tile-link" data-report="spend"><span>Expenses</span><strong id="statExpense">$0</strong><small id="statMileage"></small><span class="go">See report ›</span></button>
+      <button type="button" class="stat net tile-link" data-report=""><span>Net profit</span><strong id="statNet">$0</strong><span class="go">See report ›</span></button>
     </div>
     <div id="pendingLine"></div>
     <div id="nudges"></div>
@@ -87,7 +87,13 @@
     <div id="clientsList"></div>
     <div class="card">
       <h3>Add a client</h3>
-      <p class="muted">Give clients your accountant code. They enter it under <b>Settings → My accountant</b>, and they'll show up here.</p>
+      <p class="muted">Enter your client's email. They'll get a request in the app the next time they sign in (or when they create their account) and can accept it.</p>
+      <div class="paste-row">
+        <input id="inviteEmail" type="email" placeholder="client@example.com" autocomplete="off" autocapitalize="off">
+        <button class="btn primary" id="btnInvite">Add</button>
+      </div>
+      <div id="inviteList"></div>
+      <p class="muted small">Or give them your code. They enter it under <b>Settings → My accountant</b>.</p>
       <div class="code-box" id="myCodeBox"></div>
     </div>
   </section>
@@ -145,6 +151,7 @@
           <select id="fType">
             <option value="">Everything</option>
             <option value="income">Income only</option>
+            <option value="spend">Expenses &amp; mileage</option>
             <option value="expense">Expenses only</option>
             <option value="trip">Mileage only</option>
           </select>
@@ -178,6 +185,115 @@
     </div>
   </section>
 
+  <!-- INFO -->
+  <section id="view-info" class="view info">
+    <p class="muted">A quick guide for <strong>stand-up comedians</strong>: what usually goes in each category. The rule of thumb is that an expense must be <em>ordinary and necessary</em> for your comedy business, not personal. Keep receipts and write the business reason in Notes. <span class="maybe">Orange items are gray areas</span>: check with your accountant. <span class="no">Red items</span> usually don't count.</p>
+
+    <h3>Income</h3>
+    <details><summary>What to log as income</summary><ul>
+      <li>Pay for sets, hosting, feature and headlining spots, including cash and Venmo/PayPal/Zelle</li>
+      <li>Door deals and ticket splits, and paid festival or college gigs</li>
+      <li>Merch sales (shirts, albums, books)</li>
+      <li>YouTube, TikTok and other platform payouts, streaming and album royalties</li>
+      <li>Podcast sponsorships, ads and Patreon</li>
+      <li>Writing gigs, punch-up, voiceover, acting and brand deals</li>
+      <li>Tips and any reimbursements a venue pays you</li>
+    </ul><p class="small muted">All of it counts, even if you never get a 1099.</p></details>
+
+    <h3>Expense categories</h3>
+    <details><summary>Advertising &amp; marketing</summary><ul>
+      <li>Headshots, posters and flyers</li>
+      <li>Your website, domain and hosting, plus email-list tools</li>
+      <li>Paid social posts and show promotion</li>
+      <li>Business cards, and merch you give away as promotion</li>
+    </ul></details>
+    <details><summary>Car expenses (gas, repairs) and Trips</summary><ul>
+      <li>Driving to gigs, auditions, tapings and meetings: log these as a <strong>Trip</strong> (standard mileage rate)</li>
+      <li>Parking and tolls for those trips (log as Travel)</li>
+      <li class="maybe">If you use the mileage rate, don't also log gas and repairs. Ask your accountant which method fits you.</li>
+    </ul></details>
+    <details><summary>Commissions &amp; fees</summary><ul>
+      <li>Agent and manager commissions</li>
+      <li>Festival and competition submission fees</li>
+      <li>Ticketing and payment-app fees (Eventbrite, PayPal, Square)</li>
+      <li>Open mic sign-up fees and bringer-show costs you pay</li>
+    </ul></details>
+    <details><summary>Contract labor</summary><ul>
+      <li>Paying a video editor, camera operator, social media manager or graphic designer</li>
+      <li>Paying an opener or a writer you hired</li>
+      <li class="maybe">If you pay someone $600 or more in a year, you will need to send them a 1099. Ask your accountant for more info.</li>
+    </ul></details>
+    <details><summary>Education &amp; training</summary><ul>
+      <li>Improv, stand-up and writing classes or workshops that improve skills you already use</li>
+      <li>Comedy-craft books and courses</li>
+      <li class="no">Classes unrelated to comedy or to start a new career do not count.</li>
+    </ul></details>
+    <details><summary>Equipment</summary><ul>
+      <li>Camera, microphone, lighting, tripod and recorder for taping sets or podcasts</li>
+      <li>A laptop or tablet used for your comedy work. If you also use it personally, count only the business share.</li>
+    </ul></details>
+    <details><summary>Home office</summary><ul>
+      <li>A part of your home used <strong>regularly and only</strong> for writing, editing or business work</li>
+      <li class="no">A couch or kitchen table you also use for other things doesn't qualify. Ask your accountant how to figure the amount.</li>
+    </ul></details>
+    <details><summary>Insurance</summary><ul>
+      <li>Business liability insurance and equipment insurance</li>
+      <li class="maybe">Health insurance is deducted elsewhere on your return, not here. This will be gathered at the end of the year with your additional documents</li>
+    </ul></details>
+    <details><summary>Legal &amp; professional</summary><ul>
+      <li>Your accountant and tax prep</li>
+      <li>An entertainment lawyer reviewing contracts, and trademarking your show or podcast name</li>
+    </ul></details>
+    <details><summary>Meals (50%)</summary><ul>
+      <li>Meals while traveling overnight for gigs</li>
+      <li>A meal with a booker, producer or collaborator where you talk business. Note who attended and what you discussed.</li>
+      <li class="no">Drinks while hanging out at the club don't count. A good rule of thumb is if you didn't get paid for the evening, you don't get to write off food or drink for the evening. If you were on a show and tipped cash to the servers, add that as an Other Expense.</li>
+    </ul></details>
+    <details><summary>Office supplies</summary><ul>
+      <li>Notebooks for writing, pens, printer ink and postage for mailing merch</li>
+    </ul></details>
+    <details><summary>Phone &amp; internet</summary><ul>
+      <li>The business-use share of your phone and home internet bills</li>
+    </ul></details>
+    <details><summary>Rent / coworking</summary><ul>
+      <li>Renting a room or theater to produce your own show, and rehearsal or studio space</li>
+    </ul></details>
+    <details><summary>Software &amp; subscriptions</summary><ul>
+      <li>Editing software (Premiere, Final Cut, CapCut Pro, Descript)</li>
+      <li>Zoom, cloud storage, and podcast hosting</li>
+      <li class="maybe">Streaming services and comedy specials "for research" are a gray area. Ask your accountant.</li>
+    </ul></details>
+    <details><summary>Taxes &amp; licenses</summary><ul>
+      <li>Business licenses and DBA filing fees</li>
+      <li class="no">Federal income tax and estimated payments aren't an expense</li>
+    </ul></details>
+    <details><summary>Travel</summary><ul>
+      <li>Airfare, trains, buses and hotels for out-of-town gigs, festivals and tours</li>
+      <li>Rideshare, taxis, parking and tolls while working</li>
+      <li class="maybe">On mixed business and vacation trips, only the business part counts. Talk to your accountant to break down the expenses and be sure to document the business purpose of your trip.</li>
+    </ul></details>
+    <details><summary>Utilities</summary><ul>
+      <li class="maybe">Usually handled through Home office, as a share of your electric, gas and water bills</li>
+    </ul></details>
+    <details><summary>Other expense</summary><ul>
+      <li>Stage costumes and props used only in performance (not clothes you'd wear anyway)</li>
+      <li>Tickets to watch shows <span class="maybe">(gray area: ask your accountant)</span></li>
+      <li>Performer union dues (e.g. SAG-AFTRA)</li>
+      <li>Bank fees on a separate business account</li>
+    </ul></details>
+
+    <h3>Not deductible</h3>
+    <details open><summary>Leave these out</summary><ul class="no">
+      <li>Everyday clothes, haircuts, makeup and grooming (even if worn on stage)</li>
+      <li>Drinks and food you'd buy anyway, and nights out with friends</li>
+      <li>Gym memberships</li>
+      <li>Driving to a day job</li>
+      <li>Parking tickets, traffic fines and penalties</li>
+    </ul></details>
+
+    <p class="muted center small">The above is all general information, not professional tax advice. Rules change and can depend on your situation. For questions related to your specific situation, contact grace@creative-admin-services.com</p>
+  </section>
+
   <!-- SETTINGS -->
   <section id="view-settings" class="view">
     <div class="card">
@@ -190,6 +306,7 @@
     <div class="card f-only">
       <h3>My accountant</h3>
       <p class="muted">Link your accountant so you can send expenses for review. They can see and edit your entries, and approve what you send.</p>
+      <div id="myInvites"></div>
       <div id="acctList"></div>
       <div class="paste-row">
         <input id="acctCode" placeholder="Accountant code, e.g. K7P2QX" autocapitalize="characters">
@@ -214,22 +331,33 @@
     </div>
 
     <div class="card f-only">
-      <h3>Favorite expense categories</h3>
-      <p class="muted">Tap ☆ to star a category. Starred ones show first in the list and as one-tap buttons.</p>
+      <h3>Trips</h3>
+      <label>Home address <input id="sHome" data-setting="homeAddr" placeholder="Your home or main work address" autocomplete="street-address"></label>
+      <p class="muted">New trips start here, and a 🏠 Home button fills it in on any trip.</p>
+    </div>
+
+    <div class="card">
+      <h3 id="starTitle">Favorite expense categories</h3>
+      <label class="a-only">Client <select id="starClient"></select></label>
+      <p class="muted" id="starHelp">Tap ☆ to star a category. Starred ones show first in the list and as one-tap buttons.</p>
       <div class="star-list" id="starList"></div>
     </div>
 
     <div class="card f-only">
-      <h3>Taxes &amp; mileage</h3>
+      <h3>Taxes</h3>
       <label>Income-tax set-aside (% of net profit)
         <input id="sTaxRate" type="number" inputmode="decimal" min="0" max="60" step="1" data-setting="taxRate" data-num>
       </label>
       <p class="muted">Added on top of self-employment tax (15.3%). Ask your accountant what % fits you. Federal + state, often 10–25%.</p>
-      <div class="rates-h">IRS mileage rates ($ per mile)</div>
-      <div id="rateList" class="rate-list"></div>
-      <button class="btn small" id="btnAddRate" type="button">+ Add rate change</button>
-      <p class="muted">Each rate applies to trips from its start date until the next rate starts. Changing these recalculates every trip.</p>
       <button class="btn" id="btnIcs">Add tax due dates to my calendar</button>
+    </div>
+
+    <div class="card">
+      <h3>Mileage rates ($ per mile)</h3>
+      <p class="muted" id="rateSource"></p>
+      <div id="rateList" class="rate-list"></div>
+      <button class="btn small a-only" id="btnAddRate" type="button">+ Add rate change</button>
+      <p class="muted a-only">Each rate applies to trips from its start date until the next rate starts. Changes apply to all your clients and recalculate their trips.</p>
     </div>
 
     <div class="card f-only">
@@ -273,10 +401,12 @@
       <div class="addr">
         <label>Starting address <input id="eFrom" placeholder="Start typing an address" autocomplete="off"></label>
         <ul class="suggest" id="sugFrom" hidden></ul>
+        <div class="home-chips" id="homeFrom"></div>
       </div>
       <div class="addr">
         <label>Ending address <input id="eTo" placeholder="Start typing an address" autocomplete="off"></label>
         <ul class="suggest" id="sugTo" hidden></ul>
+        <div class="home-chips" id="homeTo"></div>
       </div>
       <div class="seg two" id="tripKind">
         <button type="button" data-k="oneway">One way</button>
@@ -285,30 +415,31 @@
       <p class="trip-calc" id="tripCalc"></p>
     </div>
 
+    <div class="field-h" id="amountLabel">Amount <span class="q">(how much did you spend?)</span></div>
     <div class="amount-wrap">
       <span id="amtPrefix">$</span><input id="eAmount" inputmode="decimal" placeholder="0.00" aria-label="Amount"><span id="amtSuffix" hidden>mi</span>
     </div>
     <p class="muted center small" id="milesHint" hidden>Calculated from the route. You can change it if needed.</p>
 
+    <label id="vendorLabel">Vendor <span class="q">(where did you spend it?)</span> <input id="eVendor" list="dlVendors" placeholder="e.g. Staples"></label>
+    <label><span id="dateLabel">Date</span> <input type="date" id="eDate" required></label>
     <div id="catFields">
+      <label><span id="catLabel">Category</span> <select id="eCategory"></select></label>
       <div class="chips" id="starCats"></div>
-      <label>Category <select id="eCategory"></select></label>
     </div>
-    <label>Date <input type="date" id="eDate" required></label>
     <div class="row2" id="clientFields">
       <label>Client <input id="eClient" list="dlClients" placeholder="e.g. Acme Co."></label>
       <label>Project <input id="eProject" list="dlProjects" placeholder="e.g. Website"></label>
     </div>
-    <label id="vendorLabel">Paid to (vendor) <input id="eVendor" list="dlVendors" placeholder="e.g. Staples"></label>
+
+    <label><span id="notesLabel">Notes</span> <textarea id="eNotes" rows="2" placeholder="Business purpose, who attended…"></textarea></label>
 
     <div class="tags-field">
       <div class="tags-h">Tags</div>
       <div class="chips" id="eTags"></div>
     </div>
 
-    <label><span id="notesLabel">Notes</span> <textarea id="eNotes" rows="2" placeholder="Business purpose, who attended…"></textarea></label>
-
-    <div class="receipts">
+    <div class="receipts" id="receiptsWrap">
       <div class="receipt-grid" id="receiptGrid"></div>
       <div class="actions" id="receiptBtns">
         <label class="btn"><span>📷 Take photo</span><input type="file" id="eCamera" accept="image/*" capture="environment" hidden></label>
