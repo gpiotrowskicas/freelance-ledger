@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f766e">
+<title>Request a Report</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+<style>
+  body { padding-bottom: 40px; }
+  .out { word-break: break-all; font-size: 13px; background: var(--bg); padding: 10px; border-radius: 10px; border: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<header class="topbar"><h1>Request a report</h1></header>
+<main>
+  <p class="muted">For accountants: choose what you need. You'll get a link to text or email your client. When they open it in Freelance Ledger, these filters fill in automatically and they can send you a PDF (with receipts) or a CSV.</p>
+  <form class="card" id="f">
+    <label>Your name (shown to your client) <input id="from_name" placeholder="e.g. Dana at Smith CPA"></label>
+    <label>Period
+      <select id="period">
+        <option value="lastyear">Last year (full tax year)</option>
+        <option value="ytd">This year to date</option>
+        <option value="lastq">Last quarter</option>
+        <option value="thisq">This quarter</option>
+        <option value="lastmonth">Last month</option>
+        <option value="all">All time</option>
+        <option value="custom">Custom dates…</option>
+      </select>
+    </label>
+    <div class="row2" id="custom" hidden>
+      <label>From <input type="date" id="from"></label>
+      <label>To <input type="date" id="to"></label>
+    </div>
+    <div class="row2">
+      <label>Type
+        <select id="type"><option value="">Everything</option><option value="income">Income only</option><option value="expense">Expenses only</option><option value="trip">Mileage only</option></select>
+      </label>
+      <label>Group by
+        <select id="group"><option value="category">Category</option><option value="client">Client</option><option value="project">Project</option><option value="month">Month</option><option value="vendor">Vendor</option></select>
+      </label>
+    </div>
+    <div class="row2">
+      <label>Client (optional) <input id="client" placeholder="any"></label>
+      <label>Project (optional) <input id="project" placeholder="any"></label>
+    </div>
+    <label>Category (optional) <input id="category" placeholder="e.g. Travel"></label>
+    <label>Note to your client (optional) <textarea id="note" rows="2" placeholder="e.g. Need this by March 1 for your return"></textarea></label>
+  </form>
+
+  <div class="card">
+    <h3>Request link</h3>
+    <p class="out" id="out"></p>
+    <div class="actions">
+      <button class="btn primary" id="copy">Copy link</button>
+      <a class="btn" id="sms">Text it</a>
+      <a class="btn" id="mail">Email it</a>
+    </div>
+    <p class="muted small">Matching is flexible: "Acme" matches "Acme Co." If your client uses the home-screen app on iPhone, they can paste this link in <b>Report → Got a request link?</b></p>
+  </div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const ids = ['from_name', 'period', 'from', 'to', 'type', 'group', 'client', 'project', 'category', 'note'];
+const base = location.href.split('#')[0].split('?')[0].replace(/request\.html$/, '');
+function build() {
+  $('#custom').hidden = $('#period').value !== 'custom';
+  const p = new URLSearchParams();
+  for (const id of ids) {
+    const v = $('#' + id).value.trim();
+    if (!v) continue;
+    if ((id === 'from' || id === 'to') && $('#period').value !== 'custom') continue;
+    p.set(id, v);
+  }
+  const url = base + '#report?' + p.toString();
+  $('#out').textContent = url;
+  const msg = `Hi! Could you send me a report from Freelance Ledger? Tap this link, then tap "PDF / Print" or "Share CSV": ${url}`;
+  $('#sms').href = 'sms:?&body=' + encodeURIComponent(msg);
+  $('#mail').href = 'mailto:?subject=' + encodeURIComponent('Report request') + '&body=' + encodeURIComponent(msg);
+  return url;
+}
+$('#f').addEventListener('input', build);
+$('#f').addEventListener('change', build);
+$('#copy').addEventListener('click', async () => {
+  const url = build();
+  try { await navigator.clipboard.writeText(url); $('#copy').textContent = 'Copied ✓'; setTimeout(() => $('#copy').textContent = 'Copy link', 1500); }
+  catch { prompt('Copy this link:', url); }
+});
+build();
+</script>
+</body>
+</html>

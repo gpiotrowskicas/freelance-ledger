@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f766e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Ledger">
+<title>Freelance Ledger</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <h1 id="viewTitle">Overview</h1>
+</header>
+
+<main>
+  <!-- OVERVIEW -->
+  <section id="view-home" class="view active">
+    <div class="year-row">
+      <select id="homeYear" aria-label="Year"></select>
+    </div>
+    <div class="stats">
+      <div class="stat income"><span>Income</span><strong id="statIncome">$0</strong></div>
+      <div class="stat expense"><span>Expenses</span><strong id="statExpense">$0</strong><small id="statMileage"></small></div>
+      <div class="stat net"><span>Net profit</span><strong id="statNet">$0</strong></div>
+    </div>
+    <div id="nudges"></div>
+    <div class="card tax" id="taxCard"></div>
+    <h2 class="section-h">Recent</h2>
+    <ul id="recentList" class="entry-list"></ul>
+  </section>
+
+  <!-- ENTRIES -->
+  <section id="view-entries" class="view">
+    <input id="search" type="search" placeholder="Search client, project, vendor, notes…" class="search">
+    <div class="chips scroll" id="typeChips">
+      <button class="chip on" data-type="">All</button>
+      <button class="chip" data-type="income">Income</button>
+      <button class="chip" data-type="expense">Expenses</button>
+      <button class="chip" data-type="trip">Trips</button>
+      <button class="chip" data-type="noreceipt">Missing receipt</button>
+    </div>
+    <div id="entriesList"></div>
+  </section>
+
+  <!-- REPORT -->
+  <section id="view-report" class="view">
+    <div id="requestBanner" class="banner" hidden></div>
+    <details class="card paste">
+      <summary>Got a request link from your accountant?</summary>
+      <div class="paste-row">
+        <input id="pasteLink" placeholder="Paste the link here" inputmode="url">
+        <button class="btn" id="btnApplyLink">Apply</button>
+      </div>
+    </details>
+    <div class="card filters">
+      <label>Period
+        <select id="fPeriod">
+          <option value="ytd">This year</option>
+          <option value="lastyear">Last year</option>
+          <option value="thisq">This quarter</option>
+          <option value="lastq">Last quarter</option>
+          <option value="thismonth">This month</option>
+          <option value="lastmonth">Last month</option>
+          <option value="all">All time</option>
+          <option value="custom">Custom dates…</option>
+        </select>
+      </label>
+      <div class="row2" id="customDates" hidden>
+        <label>From <input type="date" id="fFrom"></label>
+        <label>To <input type="date" id="fTo"></label>
+      </div>
+      <div class="row2">
+        <label>Type
+          <select id="fType">
+            <option value="">Everything</option>
+            <option value="income">Income only</option>
+            <option value="expense">Expenses only</option>
+            <option value="trip">Mileage only</option>
+          </select>
+        </label>
+        <label>Group by
+          <select id="fGroup">
+            <option value="category">Category</option>
+            <option value="client">Client</option>
+            <option value="project">Project</option>
+            <option value="month">Month</option>
+            <option value="vendor">Vendor</option>
+          </select>
+        </label>
+      </div>
+      <div class="row2">
+        <label>Client <select id="fClient"></select></label>
+        <label>Project <select id="fProject"></select></label>
+      </div>
+      <label>Category <select id="fCategory"></select></label>
+      <label class="check"><input type="checkbox" id="fReceipts" checked> Include receipt photos in PDF</label>
+    </div>
+
+    <div id="reportOut"></div>
+
+    <div class="actions sticky-actions">
+      <button class="btn primary" id="btnPdf">PDF / Print</button>
+      <button class="btn" id="btnCsv">Share CSV</button>
+      <button class="btn ghost" id="btnLink">Copy link</button>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="view-settings" class="view">
+    <div class="card">
+      <h3>Your details</h3>
+      <p class="muted">Shown at the top of reports for your accountant.</p>
+      <label>Your name <input id="sName" autocomplete="name" data-setting="name"></label>
+      <label>Business name (optional) <input id="sBiz" autocomplete="organization" data-setting="biz"></label>
+    </div>
+    <div class="card">
+      <h3>Taxes &amp; mileage</h3>
+      <label>Income-tax set-aside (% of net profit)
+        <input id="sTaxRate" type="number" inputmode="decimal" min="0" max="60" step="1" data-setting="taxRate" data-num>
+      </label>
+      <p class="muted">Added on top of self-employment tax (15.3%). Ask your accountant what % fits you. Federal + state, often 10–25%.</p>
+      <div class="rates-h">IRS mileage rates ($ per mile)</div>
+      <div id="rateList" class="rate-list"></div>
+      <button class="btn small" id="btnAddRate" type="button">+ Add rate change</button>
+      <p class="muted">Each rate applies to trips from its start date until the next rate starts. Changing these recalculates every trip. Check irs.gov ("standard mileage rates") when the IRS announces a change.</p>
+      <button class="btn" id="btnIcs">Add tax due dates to my calendar</button>
+    </div>
+    <div class="card">
+      <h3>Back up your data</h3>
+      <p class="muted" id="backupInfo">Everything is stored privately on this phone only. Back up regularly, and always before switching phones.</p>
+      <div class="actions">
+        <button class="btn primary" id="btnBackup">Save backup</button>
+        <label class="btn ghost">Restore<input type="file" id="restoreFile" accept="application/json,.json" hidden></label>
+      </div>
+    </div>
+    <div class="card">
+      <h3>For your accountant</h3>
+      <p class="muted">Send them this link. They pick the filters they need, then text or email you a request link. Open it, or paste it in Report, and the report is ready to send.</p>
+      <div class="actions"><button class="btn" id="btnShareRequestPage">Share request page</button></div>
+    </div>
+    <div class="card danger-zone">
+      <h3>Erase everything</h3>
+      <button class="btn danger" id="btnWipe">Delete all entries &amp; receipts</button>
+    </div>
+    <p class="muted center small">Estimates are for planning only, not tax advice.</p>
+  </section>
+</main>
+
+<button class="fab" id="fab" aria-label="Add entry">+</button>
+
+<nav class="tabbar">
+  <button data-view="home" class="on"><span class="ic">◎</span>Overview</button>
+  <button data-view="entries"><span class="ic">☰</span>Entries</button>
+  <button data-view="report"><span class="ic">▤</span>Report</button>
+  <button data-view="settings"><span class="ic">⚙</span>Settings</button>
+</nav>
+
+<!-- ENTRY EDITOR -->
+<div class="sheet" id="sheet" hidden>
+  <form id="entryForm" class="sheet-inner" autocomplete="off" novalidate>
+    <div class="sheet-head">
+      <button type="button" class="link" id="btnCancel">Cancel</button>
+      <strong id="sheetTitle">New entry</strong>
+      <button type="submit" class="link strong">Save</button>
+    </div>
+    <div class="seg" id="seg" role="radiogroup">
+      <button type="button" data-t="expense" class="on">Expense</button>
+      <button type="button" data-t="income">Income</button>
+      <button type="button" data-t="trip">Trip</button>
+    </div>
+    <div class="amount-wrap">
+      <span id="amtPrefix">$</span><input id="eAmount" inputmode="decimal" placeholder="0.00" aria-label="Amount"><span id="amtSuffix" hidden>mi</span>
+    </div>
+    <div id="tripFields" hidden>
+      <p class="trip-calc" id="tripCalc"></p>
+      <div class="row2">
+        <label>Odometer start <input id="eOdoStart" inputmode="decimal" placeholder="optional"></label>
+        <label>Odometer end <input id="eOdoEnd" inputmode="decimal" placeholder="optional"></label>
+      </div>
+    </div>
+    <div id="catFields">
+      <div class="chips" id="recentCats"></div>
+      <label>Category <select id="eCategory"></select></label>
+    </div>
+    <label>Date <input type="date" id="eDate" required></label>
+    <div class="row2">
+      <label>Client <input id="eClient" list="dlClients" placeholder="e.g. Acme Co."></label>
+      <label>Project <input id="eProject" list="dlProjects" placeholder="e.g. Website"></label>
+    </div>
+    <label id="vendorLabel">Paid to (vendor) <input id="eVendor" list="dlVendors" placeholder="e.g. Staples"></label>
+    <label><span id="notesLabel">Notes</span> <textarea id="eNotes" rows="2" placeholder="Business purpose, who attended…"></textarea></label>
+
+    <div class="receipts">
+      <div class="receipt-grid" id="receiptGrid"></div>
+      <div class="actions">
+        <label class="btn"><span>📷 Take photo</span><input type="file" id="eCamera" accept="image/*" capture="environment" hidden></label>
+        <label class="btn ghost"><span>Upload file</span><input type="file" id="eUpload" accept="image/*,application/pdf" multiple hidden></label>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button type="submit" class="btn primary">Save</button>
+      <button type="button" class="btn" id="btnSaveAnother">Save &amp; add another</button>
+    </div>
+    <button type="button" class="btn danger full" id="btnDelete" hidden>Delete entry</button>
+  </form>
+</div>
+
+<datalist id="dlClients"></datalist>
+<datalist id="dlProjects"></datalist>
+<datalist id="dlVendors"></datalist>
+
+<div class="viewer" id="viewer" hidden><img id="viewerImg" alt="Receipt"><button class="btn" id="viewerClose">Close</button></div>
+<div class="toast" id="toast" hidden></div>
+<div id="print"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
