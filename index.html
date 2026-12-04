@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f766e">
+<meta name="theme-color" content="#457d58">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Ledger">
-<title>Freelance Ledger</title>
+<meta name="apple-mobile-web-app-title" content="Comedian's Calc">
+<title>The Comedian's Calculator</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-192.png">
@@ -30,7 +30,7 @@
   <form class="gate-card" id="authForm" novalidate>
     <img src="icon.svg" alt="" class="gate-logo">
     <h1 id="authTitle">Sign in</h1>
-    <p class="muted" id="authSub">Track 1099 income, expenses and mileage, and share them with your accountant.</p>
+    <p class="muted" id="authSub"><strong>The Comedian's Calculator</strong> by Creative Admin Services. Track your comedy income, expenses and mileage, and share them with your accountant.</p>
     <label>Email <input id="authEmail" type="email" autocomplete="email" required></label>
     <label>Password <input id="authPass" type="password" autocomplete="current-password" minlength="6" required></label>
     <p class="form-error" id="authError" hidden></p>
@@ -45,7 +45,7 @@
 <div class="gate" id="gateRole" hidden>
   <form class="gate-card" id="roleForm" novalidate>
     <h1>Welcome!</h1>
-    <p class="muted">How will you use Freelance Ledger?</p>
+    <p class="muted">How will you use The Comedian's Calculator?</p>
     <div class="role-pick">
       <label class="role-opt"><input type="radio" name="role" value="freelancer" checked><span><strong>I'm a freelancer</strong><small>Log my income, expenses and trips</small></span></label>
       <label class="role-opt"><input type="radio" name="role" value="accountant"><span><strong>I'm an accountant</strong><small>Review and approve my clients' expenses</small></span></label>
@@ -59,7 +59,9 @@
 <!-- ============ APP ============ -->
 <div id="app" hidden>
 <header class="topbar">
-  <h1 id="viewTitle">Overview</h1>
+  <button type="button" class="link back" id="btnBack" hidden>‹ Home</button>
+  <h1 id="viewTitle">Home</h1>
+  <p class="brand-sub" id="viewSub" hidden>by Creative Admin Services</p>
   <div class="client-bar" id="clientBar" hidden>
     <span>Client</span>
     <select id="clientSelect" aria-label="Client"></select>
@@ -67,16 +69,36 @@
 </header>
 
 <main>
-  <!-- OVERVIEW (freelancer) -->
+  <!-- HOME (freelancer) -->
   <section id="view-home" class="view">
+    <div id="pendingLine"></div>
+    <div id="nudges"></div>
+    <div class="tiles">
+      <button type="button" class="tile t-dark" data-tile="income"><span class="ti-ic">💵</span>Add income</button>
+      <button type="button" class="tile t-mid" data-tile="year"><span class="ti-ic">📊</span>Year at a glance</button>
+      <button type="button" class="tile t-mid" data-tile="trip"><span class="ti-ic">🚗</span>Add a trip</button>
+      <button type="button" class="tile t-dark" data-tile="expense"><span class="ti-ic">🧾</span>Add an expense</button>
+      <button type="button" class="tile t-light" data-tile="contact"><span class="ti-ic">💬</span>Contact Grace</button>
+      <button type="button" class="tile t-pale" data-tile="settings"><span class="ti-ic">⚙️</span>Settings &amp; info</button>
+    </div>
+    <div class="card contact-card" id="contactCard" hidden>
+      <h3>Contact Grace</h3>
+      <p class="muted">Questions about your books, taxes or the app? Reach out.</p>
+      <div class="actions">
+        <a class="btn primary" id="contactEmail" href="#">✉️ Email</a>
+        <a class="btn" id="contactText" href="#" hidden>💬 Text</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- YEAR AT A GLANCE (freelancer) -->
+  <section id="view-year" class="view">
     <div class="year-row"><select id="homeYear" aria-label="Year"></select></div>
     <div class="stats">
       <button type="button" class="stat income tile-link" data-report="income"><span>Income</span><strong id="statIncome">$0</strong><span class="go">See report ›</span></button>
       <button type="button" class="stat expense tile-link" data-report="spend"><span>Expenses</span><strong id="statExpense">$0</strong><small id="statMileage"></small><span class="go">See report ›</span></button>
       <button type="button" class="stat net tile-link" data-report=""><span>Net profit</span><strong id="statNet">$0</strong><span class="go">See report ›</span></button>
     </div>
-    <div id="pendingLine"></div>
-    <div id="nudges"></div>
     <div class="card tax" id="taxCard"></div>
     <h2 class="section-h">Recent</h2>
     <ul id="recentList" class="entry-list"></ul>
@@ -160,8 +182,8 @@
           <select id="fGroup">
             <option value="category">Category</option>
             <option value="tag">Tag</option>
-            <option value="client">Client (income)</option>
-            <option value="project">Project (income)</option>
+            <option value="client">From (income)</option>
+            <option value="via">Via (income)</option>
             <option value="month">Month</option>
             <option value="vendor">Vendor</option>
           </select>
@@ -172,8 +194,8 @@
         <label>Category <select id="fCategory"></select></label>
       </div>
       <div class="row2">
-        <label>Client <select id="fClient"></select></label>
-        <label>Project <select id="fProject"></select></label>
+        <label>From (income) <select id="fClient"></select></label>
+        <label>Via (income) <select id="fVia"></select></label>
       </div>
       <label class="check"><input type="checkbox" id="fReceipts" checked> Include receipt photos in PDF</label>
     </div>
@@ -185,8 +207,92 @@
     </div>
   </section>
 
+  <!-- SETTINGS -->
+  <section id="view-settings" class="view">
+    <button type="button" class="card guide-link" id="btnGuide"><span>📖 What counts: a guide for comedians</span><span>›</span></button>
+    <div class="card">
+      <h3>Your details</h3>
+      <p class="muted" id="signedInAs"></p>
+      <label>Your name <input id="sName" autocomplete="name" data-setting="name"></label>
+      <label><span id="sBizLabel">Business name (optional)</span> <input id="sBiz" autocomplete="organization" data-setting="biz"></label>
+    </div>
+
+    <div class="card f-only">
+      <h3>My accountant</h3>
+      <p class="muted">Link your accountant so you can send expenses for review. They can see and edit your entries, and approve what you send.</p>
+      <div id="myInvites"></div>
+      <div id="acctList"></div>
+      <div class="paste-row">
+        <input id="acctCode" placeholder="Accountant code, e.g. K7P2QX" autocapitalize="characters">
+        <button class="btn" id="btnLinkAcct">Link</button>
+      </div>
+    </div>
+
+    <div class="card a-only">
+      <h3>Your accountant code</h3>
+      <p class="muted">Clients enter this code to link you.</p>
+      <div class="code-box" id="myCodeBox2"></div>
+    </div>
+
+    <div class="card f-only">
+      <h3>Tags</h3>
+      <p class="muted">Tags help group anything, such as a client, a trip or a job. You can add several to one entry.</p>
+      <div class="tag-manage" id="tagManage"></div>
+      <div class="paste-row">
+        <input id="newTag" placeholder="New tag name" maxlength="30">
+        <button class="btn" id="btnAddTag">Add</button>
+      </div>
+    </div>
+
+    <div class="card f-only">
+      <h3>Trips</h3>
+      <label>Home address <input id="sHome" data-setting="homeAddr" placeholder="Your home or main work address" autocomplete="street-address"></label>
+      <p class="muted">New trips start here, and a 🏠 Home button fills it in on any trip.</p>
+    </div>
+
+    <div class="card">
+      <h3 id="starTitle">Favorite expense categories</h3>
+      <label class="a-only">Client <select id="starClient"></select></label>
+      <p class="muted" id="starHelp">Tap ☆ to star a category. Starred ones show first in the list and as one-tap buttons.</p>
+      <div class="star-list" id="starList"></div>
+    </div>
+
+    <div class="card f-only">
+      <h3>Taxes</h3>
+      <label>Income-tax set-aside (% of net profit)
+        <input id="sTaxRate" type="number" inputmode="decimal" min="0" max="60" step="1" data-setting="taxRate" data-num>
+      </label>
+      <p class="muted">Added on top of self-employment tax (15.3%). Ask your accountant what % fits you. Federal + state, often 10–25%.</p>
+      <button class="btn" id="btnIcs">Add tax due dates to my calendar</button>
+    </div>
+
+    <div class="card">
+      <h3>Mileage rates ($ per mile)</h3>
+      <p class="muted" id="rateSource"></p>
+      <div id="rateList" class="rate-list"></div>
+      <button class="btn small a-only" id="btnAddRate" type="button">+ Add rate change</button>
+      <p class="muted a-only">Each rate applies to trips from its start date until the next rate starts. Changes apply to all your clients and recalculate their trips.</p>
+    </div>
+
+    <div class="card f-only">
+      <h3>Your data</h3>
+      <p class="muted">Your entries and receipts are saved to your account and sync across your devices. Entries you add offline sync when you're back online.</p>
+      <div class="actions">
+        <button class="btn" id="btnExportAll">Download all entries (CSV)</button>
+      </div>
+      <div id="legacyImport"></div>
+    </div>
+
+    <div class="actions">
+      <button class="btn" id="btnSignOut">Sign out</button>
+      <button class="btn danger f-only" id="btnWipe">Delete all my entries</button>
+    </div>
+    <p class="muted center small">Estimates are for planning only, not tax advice.</p>
+  </section>
+
   <!-- INFO -->
   <section id="view-info" class="view info">
+    <h2 class="section-h" id="guideTop">What counts: a guide for comedians</h2>
     <p class="muted">A quick guide for <strong>stand-up comedians</strong>: what usually goes in each category. The rule of thumb is that an expense must be <em>ordinary and necessary</em> for your comedy business, not personal. Keep receipts and write the business reason in Notes. <span class="maybe">Orange items are gray areas</span>: check with your accountant. <span class="no">Red items</span> usually don't count.</p>
 
     <h3>Income</h3>
@@ -294,87 +400,6 @@
     <p class="muted center small">The above is all general information, not professional tax advice. Rules change and can depend on your situation. For questions related to your specific situation, contact grace@creative-admin-services.com</p>
   </section>
 
-  <!-- SETTINGS -->
-  <section id="view-settings" class="view">
-    <div class="card">
-      <h3>Your details</h3>
-      <p class="muted" id="signedInAs"></p>
-      <label>Your name <input id="sName" autocomplete="name" data-setting="name"></label>
-      <label><span id="sBizLabel">Business name (optional)</span> <input id="sBiz" autocomplete="organization" data-setting="biz"></label>
-    </div>
-
-    <div class="card f-only">
-      <h3>My accountant</h3>
-      <p class="muted">Link your accountant so you can send expenses for review. They can see and edit your entries, and approve what you send.</p>
-      <div id="myInvites"></div>
-      <div id="acctList"></div>
-      <div class="paste-row">
-        <input id="acctCode" placeholder="Accountant code, e.g. K7P2QX" autocapitalize="characters">
-        <button class="btn" id="btnLinkAcct">Link</button>
-      </div>
-    </div>
-
-    <div class="card a-only">
-      <h3>Your accountant code</h3>
-      <p class="muted">Clients enter this code to link you.</p>
-      <div class="code-box" id="myCodeBox2"></div>
-    </div>
-
-    <div class="card f-only">
-      <h3>Tags</h3>
-      <p class="muted">Tags help group anything, such as a client, a trip or a job. You can add several to one entry.</p>
-      <div class="tag-manage" id="tagManage"></div>
-      <div class="paste-row">
-        <input id="newTag" placeholder="New tag name" maxlength="30">
-        <button class="btn" id="btnAddTag">Add</button>
-      </div>
-    </div>
-
-    <div class="card f-only">
-      <h3>Trips</h3>
-      <label>Home address <input id="sHome" data-setting="homeAddr" placeholder="Your home or main work address" autocomplete="street-address"></label>
-      <p class="muted">New trips start here, and a 🏠 Home button fills it in on any trip.</p>
-    </div>
-
-    <div class="card">
-      <h3 id="starTitle">Favorite expense categories</h3>
-      <label class="a-only">Client <select id="starClient"></select></label>
-      <p class="muted" id="starHelp">Tap ☆ to star a category. Starred ones show first in the list and as one-tap buttons.</p>
-      <div class="star-list" id="starList"></div>
-    </div>
-
-    <div class="card f-only">
-      <h3>Taxes</h3>
-      <label>Income-tax set-aside (% of net profit)
-        <input id="sTaxRate" type="number" inputmode="decimal" min="0" max="60" step="1" data-setting="taxRate" data-num>
-      </label>
-      <p class="muted">Added on top of self-employment tax (15.3%). Ask your accountant what % fits you. Federal + state, often 10–25%.</p>
-      <button class="btn" id="btnIcs">Add tax due dates to my calendar</button>
-    </div>
-
-    <div class="card">
-      <h3>Mileage rates ($ per mile)</h3>
-      <p class="muted" id="rateSource"></p>
-      <div id="rateList" class="rate-list"></div>
-      <button class="btn small a-only" id="btnAddRate" type="button">+ Add rate change</button>
-      <p class="muted a-only">Each rate applies to trips from its start date until the next rate starts. Changes apply to all your clients and recalculate their trips.</p>
-    </div>
-
-    <div class="card f-only">
-      <h3>Your data</h3>
-      <p class="muted">Your entries and receipts are saved to your account and sync across your devices. Entries you add offline sync when you're back online.</p>
-      <div class="actions">
-        <button class="btn" id="btnExportAll">Download all entries (CSV)</button>
-      </div>
-      <div id="legacyImport"></div>
-    </div>
-
-    <div class="actions">
-      <button class="btn" id="btnSignOut">Sign out</button>
-      <button class="btn danger f-only" id="btnWipe">Delete all my entries</button>
-    </div>
-    <p class="muted center small">Estimates are for planning only, not tax advice.</p>
-  </section>
 </main>
 
 <button class="fab" id="fab" aria-label="Add entry">+</button>
@@ -422,14 +447,16 @@
     <p class="muted center small" id="milesHint" hidden>Calculated from the route. You can change it if needed.</p>
 
     <label id="vendorLabel">Vendor <span class="q">(where did you spend it?)</span> <input id="eVendor" list="dlVendors" placeholder="e.g. Staples"></label>
+    <div id="incomeFields" hidden>
+      <label>From <span class="q">(who paid you?)</span> <input id="eClient" list="dlClients" placeholder="e.g. The Comedy Store"></label>
+      <label>Via <span class="q">(how'd they pay you?)</span>
+        <select id="eVia"><option value="">Choose one</option><option>Cash</option><option>Check</option><option>Venmo / Zelle</option><option>ACH</option><option>Other</option></select>
+      </label>
+    </div>
     <label><span id="dateLabel">Date</span> <input type="date" id="eDate" required></label>
     <div id="catFields">
       <label><span id="catLabel">Category</span> <select id="eCategory"></select></label>
       <div class="chips" id="starCats"></div>
-    </div>
-    <div class="row2" id="clientFields">
-      <label>Client <input id="eClient" list="dlClients" placeholder="e.g. Acme Co."></label>
-      <label>Project <input id="eProject" list="dlProjects" placeholder="e.g. Website"></label>
     </div>
 
     <label><span id="notesLabel">Notes</span> <textarea id="eNotes" rows="2" placeholder="Business purpose, who attended…"></textarea></label>
@@ -458,7 +485,6 @@
 </div>
 
 <datalist id="dlClients"></datalist>
-<datalist id="dlProjects"></datalist>
 <datalist id="dlVendors"></datalist>
 
 <div class="viewer" id="viewer" hidden><img id="viewerImg" alt="Receipt"><button class="btn" id="viewerClose">Close</button></div>

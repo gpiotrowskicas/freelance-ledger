@@ -1,4 +1,4 @@
-/* Freelance Ledger v2: accounts (freelancer / accountant), review workflow, tags, route-based mileage. */
+/* The Comedian's Calculator v2: accounts (freelancer / accountant), review workflow, tags, route-based mileage. */
 import { FIREBASE_CONFIG } from './config.js';
 
 // ---------- helpers ----------
@@ -18,7 +18,8 @@ const num = v => parseFloat(String(v ?? '').replace(/[^0-9.]/g, ''));
 const lc = s => String(s || '').trim().toLowerCase();
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
-const INCOME_CATS = ['Client payment', 'Platform payout (1099-K)', 'Royalties / licensing', 'Tips', 'Refund / reimbursement', 'Other income'];
+const INCOME_CATS = ['Income'];
+const VIA = ['Cash', 'Check', 'Venmo / Zelle', 'ACH', 'Other'];
 const EXPENSE_CATS = ['Advertising & marketing', 'Car expenses (gas, repairs)', 'Commissions & fees', 'Contract labor', 'Education & training',
   'Equipment', 'Home office', 'Insurance', 'Legal & professional', 'Meals (50%)', 'Office supplies', 'Phone & internet',
   'Rent / coworking', 'Software & subscriptions', 'Taxes & licenses', 'Travel', 'Utilities', 'Other expense'];
@@ -27,10 +28,13 @@ const TYPE_LABEL = { income: 'Income', expense: 'Expense', trip: 'Mileage' };
 const STATUS_LABEL = { submitted: 'With accountant', approved: 'Approved', rejected: 'Sent back' };
 const DEFAULT_MILE_RATES = [{ from: '2026-01-01', rate: 0.725 }, { from: '2026-07-01', rate: 0.76 }];
 const TABS = {
-  freelancer: [['home', '◎', 'Overview'], ['entries', '☰', 'Entries'], ['report', '▤', 'Report'], ['info', 'ⓘ', 'Info'], ['settings', '⚙', 'Settings']],
-  accountant: [['clients', '◎', 'Clients'], ['review', '✓', 'Review'], ['entries', '☰', 'Entries'], ['report', '▤', 'Report'], ['info', 'ⓘ', 'Info'], ['settings', '⚙', 'Settings']],
+  freelancer: [['home', '⌂', 'Home'], ['entries', '☰', 'Entries'], ['report', '▤', 'Report']],
+  accountant: [['clients', '◎', 'Clients'], ['review', '✓', 'Review'], ['entries', '☰', 'Entries'], ['report', '▤', 'Report'], ['settings', '⚙', 'Settings']],
 };
-const TITLES = { home: 'Overview', entries: 'Entries', report: 'Report', settings: 'Settings', clients: 'Clients', review: 'Review', info: 'What counts' };
+const TITLES = { home: 'The Comedian\'s Calculator', year: 'Year at a glance', entries: 'Entries', report: 'Report', settings: 'Settings & info', clients: 'Clients', review: 'Review' };
+// Contact Grace tile. sms: add the Google Voice number when it's set up, e.g. '+15555550123'.
+const CONTACT = { email: 'grace@creative-admin-services.com', sms: '+17169838612' };
+const SUB_VIEWS = ['year', 'settings'];  // freelancer screens opened from a home tile
 
 // Counted in totals: all income, plus expenses/trips added directly or approved.
 const counts = e => e.type === 'income' || !e.status || e.status === 'final' || e.status === 'approved';
@@ -84,20 +88,24 @@ function buildTabbar() {
 }
 function show(view) {
   currentView = view;
-  $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + view));
-  $$('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.view === view));
+  $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + view || (view === 'settings' && v.id === 'view-info')));
+  const sub = role === 'freelancer' && SUB_VIEWS.includes(view);
+  $$('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.view === view || (sub && b.dataset.view === 'home')));
+  $('#btnBack').hidden = !sub;
+  $('#viewSub').hidden = view !== 'home';
+  $('#contactCard').hidden = true;
   document.body.classList.remove(...[...document.body.classList].filter(c => c.startsWith('on-')));
   document.body.classList.add('on-' + view);
   $('#viewTitle').textContent = TITLES[view];
-  $('#fab').hidden = role !== 'freelancer' || !['home', 'entries'].includes(view);
-  $('#clientBar').hidden = role !== 'accountant' || ['clients', 'settings', 'info'].includes(view) || !clients.length;
+  $('#fab').hidden = role !== 'freelancer' || !['entries', 'year'].includes(view);
+  $('#clientBar').hidden = role !== 'accountant' || ['clients', 'settings'].includes(view) || !clients.length;
   render();
   window.scrollTo(0, 0);
 }
 function render() {
   if (!role) return;
   refreshDatalists();
-  ({ home: renderHome, entries: renderEntries, report: renderReport, settings: renderSettings, clients: renderClients, review: renderReview }[currentView] || (() => {}))();
+  ({ home: renderHome, year: renderHome, entries: renderEntries, report: renderReport, settings: renderSettings, clients: renderClients, review: renderReview }[currentView] || (() => {}))();
 }
 const sorted = list => [...list].sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0));
 const errMsg = err => {
@@ -120,9 +128,9 @@ function entryRow(e) {
   const n = e.receipts?.length || 0;
   let title, sign;
   if (e.type === 'trip') { title = e.notes || (e.toAddr ? 'Trip to ' + e.toAddr.split(',')[0] : 'Trip'); sign = '−'; }
-  else if (e.type === 'income') { title = e.client || e.category; sign = '+'; }
+  else if (e.type === 'income') { title = e.client || 'Income'; sign = '+'; }
   else { title = e.vendor || e.category; sign = '−'; }
-  const sub = [prettyDate(e.date), e.type === 'trip' ? `${e.miles} mi${e.roundTrip ? ' round trip' : ''}` : e.category, e.project]
+  const sub = [prettyDate(e.date), e.type === 'trip' ? `${e.miles} mi${e.roundTrip ? ' round trip' : ''}` : e.type === 'income' ? (e.via ? 'via ' + e.via : '') : e.category]
     .filter((v, i, a) => v && a.indexOf(v) === i && v !== title).join(' · ');
   const missing = e.type === 'expense' && !n;
   const tags = (e.tags || []).slice(0, 2).map(t => `<span class="tag t">#${esc(t)}</span>`).join(' ');
@@ -169,7 +177,7 @@ function downloadIcs() {
     `DTSTART;VALUE=DATE:${ymd(d.date).replace(/-/g, '')}`, `SUMMARY:Estimated tax payment due (${d.q} ${d.taxYear})`,
     'DESCRIPTION:Quarterly estimated tax payment (IRS Form 1040-ES).',
     'BEGIN:VALARM', 'TRIGGER:-P7D', 'ACTION:DISPLAY', 'DESCRIPTION:Estimated tax payment due in 1 week', 'END:VALARM', 'END:VEVENT'].join('\r\n'));
-  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Freelance Ledger//EN', ...evs, 'END:VCALENDAR'].join('\r\n');
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Comedians Calculator//EN', ...evs, 'END:VCALENDAR'].join('\r\n');
   downloadBlob(new Blob([ics], { type: 'text/calendar' }), 'estimated-tax-due-dates.ics');
 }
 
@@ -234,7 +242,7 @@ function renderEntries() {
   if (entryFilter === 'noreceipt') list = list.filter(e => e.type === 'expense' && !e.receipts?.length);
   else if (entryFilter === 'submitted' || entryFilter === 'rejected') list = list.filter(e => e.status === entryFilter);
   else if (entryFilter) list = list.filter(e => e.type === entryFilter);
-  if (q) list = list.filter(e => [e.client, e.project, e.vendor, e.notes, e.category, e.fromAddr, e.toAddr, ...(e.tags || []), String(e.amount / 100)].some(v => lc(v).includes(q)));
+  if (q) list = list.filter(e => [e.client, e.via, e.vendor, e.notes, e.category, e.fromAddr, e.toAddr, ...(e.tags || []), String(e.amount / 100)].some(v => lc(v).includes(q)));
   if (!list.length) { $('#entriesList').innerHTML = `<p class="empty">${entries.length ? 'Nothing matches.' : (role === 'accountant' ? 'This client has no entries yet.' : 'No entries yet. Tap + to add one.')}</p>`; return; }
   const groups = new Map();
   for (const e of list) { const k = e.date.slice(0, 7); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
@@ -288,7 +296,7 @@ function onClients(list) {
     let saved = null; try { saved = localStorage.getItem('ledger-client'); } catch {}
     selectClient(clients.some(c => c.uid === saved) ? saved : clients[0]?.uid);
   }
-  $('#clientBar').hidden = !clients.length || ['clients', 'settings', 'info'].includes(currentView);
+  $('#clientBar').hidden = !clients.length || ['clients', 'settings'].includes(currentView);
   pushRatesToClients();
   render();
 }
@@ -299,7 +307,6 @@ function refreshDatalists() {
   const opt = v => `<option value="${esc(v)}"></option>`;
   const inc = entries.filter(e => e.type === 'income');
   $('#dlClients').innerHTML = uniq('client', inc).map(opt).join('');
-  $('#dlProjects').innerHTML = uniq('project', inc).map(opt).join('');
   $('#dlVendors').innerHTML = uniq('vendor').map(opt).join('');
 }
 
@@ -321,7 +328,7 @@ async function openEditor(id, preset = {}) {
   $('#eAmount').value = id ? (e.type === 'trip' ? e.miles : (e.amount / 100).toFixed(2)) : '';
   $('#eDate').value = e.date;
   $('#eClient').value = e.client || '';
-  $('#eProject').value = e.project || '';
+  $('#eVia').value = e.via || '';
   $('#eVendor').value = e.vendor || '';
   $('#eNotes').value = e.notes || '';
   $('#eFrom').value = e.fromAddr || '';
@@ -409,19 +416,19 @@ function setType(t, category) {
   $('#eAmount').placeholder = trip ? '0' : '0.00';
   $('#tripFields').hidden = !trip;
   $('#milesHint').hidden = !trip;
-  $('#catFields').hidden = trip;
-  $('#clientFields').hidden = t !== 'income';
+  $('#catFields').hidden = t !== 'expense';
+  $('#incomeFields').hidden = t !== 'income';
   $('#vendorLabel').hidden = t !== 'expense';
   const ex = t === 'expense', q = s => ` <span class="q">(${s})</span>`;
   $('#amountLabel').hidden = trip;
-  $('#amountLabel').innerHTML = 'Amount' + (ex ? q('how much did you spend?') : '');
+  $('#amountLabel').innerHTML = 'Amount' + (ex ? q('how much did you spend?') : q('how much did you get paid?'));
   $('#dateLabel').innerHTML = 'Date' + (ex ? q('when did you spend it?') : '');
   $('#catLabel').innerHTML = 'Category' + (ex ? q('what did you spend it on?') : '');
   $('#notesLabel').innerHTML = trip ? 'Trip purpose' : 'Notes' + (ex ? q('anything else we should know?') : '');
-  $('#receiptsWrap').hidden = trip;
+  $('#receiptsWrap').hidden = !ex;
   if (trip && ed?.isNew && ed.mode === 'own' && !$('#eFrom').value && homeAddr()) $('#eFrom').value = homeAddr();
   if (trip) renderHomeChips();
-  $('#eNotes').placeholder = trip ? 'e.g. Client meeting at Acme' : t === 'income' ? 'Invoice #, what it was for…' : 'Business purpose, who attended…';
+  $('#eNotes').placeholder = trip ? 'e.g. Headlining at the Laugh Factory' : t === 'income' ? 'Which show, invoice #…' : 'Business purpose, who attended…';
   if (!trip) fillCategorySelect(t, category);
   if (ed) renderEditorActions();
   updateTripCalc();
@@ -570,7 +577,7 @@ async function addFiles(files) {
   return job;
 }
 
-const REVIEW_FIELDS = { amount: 'amount', category: 'category', date: 'date', vendor: 'vendor', client: 'client', project: 'project', notes: 'notes', miles: 'miles', fromAddr: 'start address', toAddr: 'end address', roundTrip: 'trip type' };
+const REVIEW_FIELDS = { amount: 'amount', category: 'category', date: 'date', vendor: 'vendor', client: 'from', via: 'via', notes: 'notes', miles: 'miles', fromAddr: 'start address', toAddr: 'end address', roundTrip: 'trip type' };
 function collectEntry() {
   const e = structuredClone(ed.e);
   const raw = num($('#eAmount').value);
@@ -580,8 +587,8 @@ function collectEntry() {
   e.date = $('#eDate').value;
   e.notes = $('#eNotes').value.trim();
   e.tags = [...ed.tags];
-  if (curType === 'income') { e.client = $('#eClient').value.trim(); e.project = $('#eProject').value.trim(); }
-  else { delete e.client; delete e.project; }
+  if (curType === 'income') { e.client = $('#eClient').value.trim(); e.via = $('#eVia').value; }
+  else { delete e.client; delete e.project; delete e.via; }
   if (curType === 'trip') {
     e.miles = Math.round(raw * 10) / 10;
     e.rate = rateFor(e.date);
@@ -693,7 +700,7 @@ function fillSelect(sel, values, allLabel, labelFn = v => v) {
   if (cur && !values.includes(cur)) sel.insertAdjacentHTML('beforeend', `<option value="${esc(cur)}">${esc(labelFn(cur))}</option>`);
   sel.value = cur;
 }
-const FILTER_IDS = [['type', '#fType'], ['client', '#fClient'], ['project', '#fProject'], ['category', '#fCategory'], ['tag', '#fTag'], ['group', '#fGroup']];
+const FILTER_IDS = [['type', '#fType'], ['client', '#fClient'], ['via', '#fVia'], ['category', '#fCategory'], ['tag', '#fTag'], ['group', '#fGroup']];
 function currentFilters() {
   const [from, to] = periodRange($('#fPeriod').value);
   const f = { from, to };
@@ -704,7 +711,7 @@ function inFilter(e, f) {
   return e.date >= f.from && e.date <= f.to &&
     (!f.type || e.type === f.type || (f.type === 'spend' && e.type !== 'income')) &&
     (!f.client || lc(e.client).includes(lc(f.client))) &&
-    (!f.project || lc(e.project).includes(lc(f.project))) &&
+    (!f.via || lc(e.via) === lc(f.via)) &&
     (!f.category || lc(e.category).includes(lc(f.category))) &&
     (!f.tag || (e.tags || []).some(t => lc(t) === lc(f.tag)));
 }
@@ -713,10 +720,10 @@ const pendingInFilter = (f = currentFilters()) => entries.filter(e => !counts(e)
 const GROUP_KEY = {
   category: e => [e.category || 'Uncategorized'],
   tag: e => (e.tags?.length ? e.tags.map(t => '#' + t) : ['(no tag)']),
-  client: e => [e.type === 'income' ? (e.client || '(no client)') : '(expenses)'],
-  project: e => [e.type === 'income' ? (e.project || '(no project)') : '(expenses)'],
+  client: e => [e.type === 'income' ? (e.client || '(no name)') : '(expenses)'],
+  via: e => [e.type === 'income' ? (e.via || '(not set)') : '(expenses)'],
   month: e => [e.date.slice(0, 7)],
-  vendor: e => [e.type === 'income' ? (e.client || '(no client)') : e.type === 'trip' ? 'Mileage' : (e.vendor || '(no vendor)')],
+  vendor: e => [e.type === 'income' ? (e.client || '(no name)') : e.type === 'trip' ? 'Mileage' : (e.vendor || '(no vendor)')],
 };
 function groupRows(list, group) {
   const m = new Map();
@@ -748,7 +755,7 @@ function groupTableHtml(list, group, forPrint) {
   }
   const rows = groupRows(list, group);
   const t = totals(list);
-  const label = { tag: 'Tag', client: 'Client', project: 'Project', month: 'Month', vendor: 'Vendor / payer' }[group];
+  const label = { tag: 'Tag', client: 'From', via: 'Via', month: 'Month', vendor: 'Vendor / payer' }[group];
   const multi = group === 'tag' && list.some(e => (e.tags || []).length > 1);
   return `<table${cls}><thead><tr><th>${label}</th><th${n}>Income</th><th${n}>Expenses</th><th${n}>Net</th></tr></thead><tbody>
     ${rows.map(r => `<tr><td>${esc(r.label)}</td><td${n}>${r.inc ? fmt(r.inc) : '–'}</td><td${n}>${r.exp ? fmt(r.exp) : '–'}</td><td${n}>${fmt(r.inc - r.exp)}</td></tr>`).join('')}
@@ -759,16 +766,16 @@ function filterSummary(f) {
   const parts = [];
   if (f.type) parts.push(f.type === 'spend' ? 'Expenses & mileage' : TYPE_LABEL[f.type] + ' only');
   if (f.tag) parts.push('Tag: #' + f.tag);
-  if (f.client) parts.push('Client: ' + f.client);
-  if (f.project) parts.push('Project: ' + f.project);
+  if (f.client) parts.push('From: ' + f.client);
+  if (f.via) parts.push('Via: ' + f.via);
   if (f.category) parts.push('Category: ' + f.category);
   return parts.join(' · ');
 }
 function renderReport() {
   $('#pasteCard').hidden = role === 'accountant';
   const inc = entries.filter(e => e.type === 'income');
-  fillSelect($('#fClient'), uniq('client', inc), 'All clients');
-  fillSelect($('#fProject'), uniq('project', inc), 'All projects');
+  fillSelect($('#fClient'), uniq('client', inc), 'Anyone');
+  fillSelect($('#fVia'), VIA.filter(v => inc.some(e => e.via === v)), 'Any way');
   fillSelect($('#fCategory'), uniq('category'), 'All categories');
   fillSelect($('#fTag'), [...new Set([...tagsList(), ...entries.flatMap(e => e.tags || [])])].sort(), 'All tags', t => '#' + t);
   $('#customDates').hidden = $('#fPeriod').value !== 'custom';
@@ -797,9 +804,9 @@ function renderReport() {
 }
 function csvCell(v) { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }
 function buildCsv(list) {
-  const head = ['Date', 'Type', 'Category', 'Amount', 'Vendor', 'Client', 'Project', 'Tags', 'Status', 'Miles', 'Trip type', 'Start address', 'End address', 'Mileage rate', 'Notes', 'Receipts attached', 'Accountant note'];
+  const head = ['Date', 'Type', 'Category', 'Amount', 'Vendor', 'From', 'Via', 'Tags', 'Status', 'Miles', 'Trip type', 'Start address', 'End address', 'Mileage rate', 'Notes', 'Receipts attached', 'Accountant note'];
   const rows = list.map(e => [e.date, TYPE_LABEL[e.type], e.category, (e.type === 'income' ? '' : '-') + (e.amount / 100).toFixed(2),
-    e.vendor, e.client, e.project, (e.tags || []).join('; '), e.type === 'income' ? '' : (STATUS_LABEL[e.status] || 'Added directly'),
+    e.vendor, e.client, e.via, (e.tags || []).join('; '), e.type === 'income' ? '' : (STATUS_LABEL[e.status] || 'Added directly'),
     e.miles ?? '', e.type === 'trip' ? (e.roundTrip ? 'Round trip' : 'One way') : '', e.fromAddr, e.toAddr, e.rate ?? '', e.notes, e.receipts?.length || 0, e.review?.note]);
   return '﻿' + [head, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n');
 }
@@ -868,10 +875,10 @@ async function printReport() {
       </tbody><tfoot><tr><td colspan="3">Total</td><td class="n">${t.miles}</td><td></td><td class="n">${fmt(t.mile)}</td></tr></tfoot></table>` : ''}
     <h2>All transactions</h2>
     <table><thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Vendor / client</th><th>Tags</th><th>Notes</th><th class="n">Amount</th><th class="n">📎</th></tr></thead><tbody>
-      ${list.map(e => `<tr><td>${e.date}</td><td>${TYPE_LABEL[e.type]}${e.status === 'approved' ? ' ✓' : ''}</td><td>${esc(e.category)}</td><td>${esc(e.type === 'income' ? [e.client, e.project].filter(Boolean).join(' / ') : e.vendor)}</td><td>${esc((e.tags || []).map(x => '#' + x).join(' '))}</td><td>${esc(e.notes)}</td><td class="n">${e.type === 'income' ? '' : '−'}${fmt(e.amount)}</td><td class="n">${e.receipts?.length || ''}</td></tr>`).join('')}
+      ${list.map(e => `<tr><td>${e.date}</td><td>${TYPE_LABEL[e.type]}${e.status === 'approved' ? ' ✓' : ''}</td><td>${esc(e.category)}</td><td>${esc(e.type === 'income' ? [e.client, e.via].filter(Boolean).join(' · ') : e.vendor)}</td><td>${esc((e.tags || []).map(x => '#' + x).join(' '))}</td><td>${esc(e.notes)}</td><td class="n">${e.type === 'income' ? '' : '−'}${fmt(e.amount)}</td><td class="n">${e.receipts?.length || ''}</td></tr>`).join('')}
     </tbody></table>
     ${receiptHtml}
-    <p class="note">Generated by Freelance Ledger. ✓ = approved by accountant. Mileage uses the IRS standard rate in effect on each trip's date.</p>`;
+    <p class="note">Generated by The Comedian's Calculator. ✓ = approved by accountant. Mileage uses the IRS standard rate in effect on each trip's date.</p>`;
   await Promise.all($$('#print img').map(i => i.decode().catch(() => {})));
   const prevTitle = document.title;
   document.title = fileBase();
@@ -906,7 +913,7 @@ function applyRequest(qs, fromLink) {
   $('#fTo').value = p.get('to') || '';
   $('#fType').value = ['income', 'expense', 'trip', 'spend'].includes(p.get('type')) ? p.get('type') : '';
   $('#fGroup').value = GROUP_KEY[p.get('group')] ? p.get('group') : 'category';
-  for (const k of ['client', 'project', 'category', 'tag']) setSel('#f' + k[0].toUpperCase() + k.slice(1), p.get(k));
+  for (const k of ['client', 'via', 'category', 'tag']) setSel('#f' + k[0].toUpperCase() + k.slice(1), p.get(k));
   if (fromLink) {
     const who = p.get('from_name'), note = p.get('note');
     $('#requestBanner').innerHTML = `<strong>📨 Report request${who ? ' from ' + esc(who) : ''}</strong>${note ? `“${esc(note)}”<br>` : ''}The filters below are filled in. Check the totals, then tap <b>PDF / Print</b> (save as PDF) or <b>Share CSV</b> to send it back.`;
@@ -921,7 +928,7 @@ function openYearReport(type) {
   const now = new Date().getFullYear();
   $('#fPeriod').value = +y === now ? 'ytd' : +y === now - 1 ? 'lastyear' : 'custom';
   $('#fFrom').value = `${y}-01-01`; $('#fTo').value = `${y}-12-31`;
-  for (const id of ['#fClient', '#fProject', '#fCategory', '#fTag']) $(id).value = '';
+  for (const id of ['#fClient', '#fVia', '#fCategory', '#fTag']) $(id).value = '';
   $('#fType').value = type; $('#fGroup').value = 'category';
   $('#requestBanner').hidden = true;
   show('report');
@@ -1244,7 +1251,24 @@ function wire() {
 
   $('#tabbar').addEventListener('click', ev => { const b = ev.target.closest('button[data-view]'); if (b) show(b.dataset.view); });
   $('#fab').addEventListener('click', () => openEditor(null));
-  $('#view-home .stats').addEventListener('click', ev => { const b = ev.target.closest('[data-report]'); if (b) openYearReport(b.dataset.report); });
+  $('#view-year .stats').addEventListener('click', ev => { const b = ev.target.closest('[data-report]'); if (b) openYearReport(b.dataset.report); });
+  // home tiles
+  $('#view-home .tiles').addEventListener('click', ev => {
+    const t = ev.target.closest('[data-tile]')?.dataset.tile; if (!t) return;
+    if (['income', 'expense', 'trip'].includes(t)) return openEditor(null, { type: t });
+    if (t === 'contact') {
+      const card = $('#contactCard');
+      $('#contactEmail').href = `mailto:${CONTACT.email}?subject=${encodeURIComponent('Question from The Comedian\'s Calculator')}`;
+      $('#contactText').href = CONTACT.sms ? `sms:${CONTACT.sms}` : '#';
+      $('#contactText').hidden = !CONTACT.sms;
+      card.hidden = !card.hidden;
+      if (!card.hidden) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+    show(t);
+  });
+  $('#btnBack').addEventListener('click', () => show('home'));
+  $('#btnGuide').addEventListener('click', () => $('#guideTop').scrollIntoView({ behavior: 'smooth' }));
   $('#clientSelect').addEventListener('change', ev => selectClient(ev.target.value));
   document.addEventListener('click', ev => {
     const t = ev.target;
@@ -1253,7 +1277,7 @@ function wire() {
     const go = t.closest('[data-go]'); if (go) { ev.preventDefault(); return show(go.dataset.go); }
     const fl = t.closest('[data-filter]'); if (fl) { setEntryFilter(fl.dataset.filter); return show('entries'); }
     if (t.closest('[data-share-code]')) {
-      const msg = `I use Freelance Ledger for bookkeeping review. Open ${appUrl()}, create a freelancer account, then go to Settings → My accountant and enter my code: ${profile.code}`;
+      const msg = `I review books in The Comedian's Calculator. Open ${appUrl()}, create a freelancer account, then go to Settings → My accountant and enter my code: ${profile.code}`;
       if (navigator.share) return navigator.share({ title: 'Link me as your accountant', text: msg }).catch(() => {});
       return copyText(msg, 'Invite message copied');
     }
@@ -1348,7 +1372,7 @@ function wire() {
   $('#viewer').addEventListener('click', () => { $('#viewer').hidden = true; });
 
   // report
-  for (const id of ['#fPeriod', '#fFrom', '#fTo', '#fType', '#fGroup', '#fClient', '#fProject', '#fCategory', '#fTag'])
+  for (const id of ['#fPeriod', '#fFrom', '#fTo', '#fType', '#fGroup', '#fClient', '#fVia', '#fCategory', '#fTag'])
     $(id).addEventListener('change', () => { $('#requestBanner').hidden = true; renderReport(); });
   $('#btnPdf').addEventListener('click', printReport);
   $('#btnCsv').addEventListener('click', shareCsv);
