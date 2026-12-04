@@ -324,8 +324,12 @@ body.role-accountant .f-only, body.role-freelancer .a-only { display: none !impo
 .info summary { font-weight: 600; cursor: pointer; }
 .info ul { margin: 6px 0 4px; padding-left: 20px; }
 .info li { margin: 3px 0; }
-.info .no { color: var(--expense); }
-.info .maybe { color: var(--trip); }
+.info .no { color: #b42318; }
+.info .maybe { color: #b45309; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .info .no { color: #f87171; }
+  :root:not([data-theme="light"]) .info .maybe { color: #fbbf24; }
+}
 .rate-row.ro { grid-template-columns: 1fr auto; }
 .rate-row.ro span { grid-column: auto; margin: 0; font-size: 14px; color: var(--text); }
 button.stat { font: inherit; color: inherit; text-align: left; align-items: flex-start; }
