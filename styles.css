@@ -350,3 +350,45 @@ body.on-home .topbar h1 { font-size: 24px; color: var(--accent); }
 .contact-card .actions { margin-top: 6px; }
 .contact-card .btn { text-decoration: none; text-align: center; flex: 1; }
 .guide-link { width: 100%; display: flex; justify-content: space-between; align-items: center; font-weight: 600; color: var(--accent); cursor: pointer; text-align: left; }
+/* emailed receipts */
+.inbox-list { list-style: none; margin: 0; padding: 0; }
+.inbox-item { padding: 14px; }
+.ib-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.ib-head .e-amt { font-weight: 700; white-space: nowrap; }
+.ib-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.ib-files .chip { cursor: pointer; }
+.inbox-item .actions { margin: 10px 0 0; }
+.ib-matches { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+.ib-matches .entry { cursor: pointer; }
+.addr-row { display: flex; align-items: center; gap: 8px; background: var(--bg); border: 1px dashed var(--accent); border-radius: 10px; padding: 8px 10px; margin: 4px 0 10px; }
+.addr-row code { flex: 1; font-family: inherit; font-size: 15px; font-weight: 600; line-height: 1.35; }
+.ib-files { align-items: center; }
+.ib-dismiss { margin-left: auto; font-size: 14px; color: var(--muted); }
+.inbox-item .actions .btn { flex: 1; }
+/* welcome tour */
+.tour { position: fixed; inset: 0; z-index: 60; }
+.tour-block { position: absolute; inset: 0; }
+.tour.dim .tour-block { background: rgba(10, 20, 12, .6); }
+.tour-spot { position: fixed; border-radius: 18px; box-shadow: 0 0 0 9999px rgba(10, 20, 12, .6); outline: 3px solid #acc8a5; pointer-events: none; transition: left .25s, top .25s, width .25s, height .25s; }
+.tour-card { position: fixed; left: 12px; right: 12px; max-width: 440px; margin: 0 auto; background: var(--card); color: var(--text); border-radius: 20px; padding: 14px 16px 16px; box-shadow: 0 12px 32px rgba(0,0,0,.35); max-height: 64vh; overflow-y: auto; }
+.tour-card.bottom { bottom: calc(env(safe-area-inset-bottom) + 14px); }
+.tour-card.top { top: calc(env(safe-area-inset-top) + 14px); }
+.tour-card.mid { top: 50%; transform: translateY(-50%); }
+.tour-card h3 { margin: 4px 0 6px; font-size: 20px; }
+.tour-card p { margin: 6px 0; line-height: 1.45; }
+.tour-top { display: flex; justify-content: space-between; align-items: center; min-height: 28px; }
+.tour-skip { font-size: 14px; color: var(--muted); padding: 4px 0; }
+.tour-dots { display: flex; gap: 5px; }
+.tour-dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--line); }
+.tour-dots i.on { background: var(--accent); }
+.tour-btns { display: flex; gap: 8px; margin-top: 12px; }
+.tour-btns .btn { flex: 1; }
+.tour-btns .btn:disabled { opacity: .45; }
+.tour-input { width: 100%; margin-top: 4px; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); font-size: 16px; box-sizing: border-box; }
+.tour-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.tour-chips .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tour-count { font-weight: 600; font-size: 14px; color: var(--accent); }
+.tour-addr { display: flex; align-items: center; gap: 8px; background: var(--bg); border: 1px dashed var(--accent); border-radius: 10px; padding: 6px 10px; margin: 4px 0 8px; }
+.tour-addr code { flex: 1; font-family: inherit; font-size: 14px; font-weight: 600; line-height: 1.35; }
+.tour-card { max-height: 78vh; }
+.tour-btns { position: sticky; bottom: -16px; background: var(--card); margin: 12px 0 -16px; padding: 8px 0 16px; }

@@ -72,3 +72,8 @@ const watchInvites = (field, value, cb) =>
 export const watchSentInvites = (uid, cb) => watchInvites('accountantUid', uid, cb);
 export const watchMyInvites = (email, cb) => watchInvites('email', email, cb);
 export const deleteInvite = id => deleteDoc(doc(db, 'invites', id));
+
+// Emailed receipts: the receipts mailbox script adds these; the freelancer matches or dismisses them.
+export const watchInbox = (uid, cb) =>
+  onSnapshot(collection(db, 'users', uid, 'inbox'), s => cb(s.docs.map(d => ({ id: d.id, ...d.data() }))), err => cb([], err));
+export const deleteInboxItem = (uid, id) => deleteDoc(doc(db, 'users', uid, 'inbox', id));

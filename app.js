@@ -1,5 +1,6 @@
 /* The Comedian's Calculator v2: accounts (freelancer / accountant), review workflow, tags, route-based mileage. */
 import { FIREBASE_CONFIG } from './config.js';
+import { startTour } from './tour.js';
 
 // ---------- helpers ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -31,10 +32,14 @@ const TABS = {
   freelancer: [['home', '⌂', 'Home'], ['entries', '☰', 'Entries'], ['report', '▤', 'Report']],
   accountant: [['clients', '◎', 'Clients'], ['review', '✓', 'Review'], ['entries', '☰', 'Entries'], ['report', '▤', 'Report'], ['settings', '⚙', 'Settings']],
 };
-const TITLES = { home: 'The Comedian\'s Calculator', year: 'Year at a glance', entries: 'Entries', report: 'Report', settings: 'Settings & info', clients: 'Clients', review: 'Review' };
+const TITLES = { home: 'The Comedian\'s Calculator', year: 'Year at a glance', entries: 'Entries', report: 'Report', settings: 'Settings & info', inbox: 'Emailed receipts', clients: 'Clients', review: 'Review' };
 // Contact Grace tile. sms: add the Google Voice number when it's set up, e.g. '+15555550123'.
 const CONTACT = { email: 'grace@creative-admin-services.com', sms: '+17169838612' };
-const SUB_VIEWS = ['year', 'settings'];  // freelancer screens opened from a home tile
+// Emailed receipts: the Gmail address the receipts script runs in (see setup/EMAIL-RECEIPTS.md). Empty hides the feature.
+const RECEIPTS_EMAIL = 'creativeadminreceipts@gmail.com';
+const receiptsEmail = () => RECEIPTS_EMAIL || (DEMO ? 'receipts.demo@example.com' : '');
+const SUB_VIEWS = ['year', 'settings', 'inbox'];  // freelancer screens opened from a home tile
+const TOUR_SINCE = Date.UTC(2026, 11, 4);   // accounts created after this see the welcome tour once
 
 // Counted in totals: all income, plus expenses/trips added directly or approved.
 const counts = e => e.type === 'income' || !e.status || e.status === 'final' || e.status === 'approved';
@@ -54,6 +59,7 @@ let currentView = 'home';
 let pendingHash = '';
 let sentInvites = [];   // accountant: client emails invited, not yet accepted
 let myInvites = [];     // freelancer: accountants asking to link
+let inbox = [];         // freelancer: emailed receipts waiting to be matched
 
 const L = () => ledger || {};
 const tagsList = () => L().tags || [];
@@ -105,7 +111,7 @@ function show(view) {
 function render() {
   if (!role) return;
   refreshDatalists();
-  ({ home: renderHome, year: renderHome, entries: renderEntries, report: renderReport, settings: renderSettings, clients: renderClients, review: renderReview }[currentView] || (() => {}))();
+  ({ home: renderHome, year: renderHome, inbox: renderInbox, entries: renderEntries, report: renderReport, settings: renderSettings, clients: renderClients, review: renderReview }[currentView] || (() => {}))();
 }
 const sorted = list => [...list].sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0));
 const errMsg = err => {
@@ -217,6 +223,7 @@ function renderHome() {
     <p class="muted small">Rough estimate for planning only, not tax advice. Items waiting for your accountant aren't included.</p>`;
 
   const nudges = [];
+  if (inbox.length) nudges.push(`<div class="nudge">📥 ${inbox.length} emailed receipt${inbox.length > 1 ? 's' : ''} to match<button class="btn small" data-go="inbox">Match</button></div>`);
   for (const inv of myInvites) nudges.push(inviteHtml(inv));
   const rejected = entries.filter(e => e.status === 'rejected').length;
   if (rejected) nudges.push(`<div class="nudge">↩️ Your accountant sent back ${rejected} item${rejected > 1 ? 's' : ''}<button class="btn small" data-filter="rejected">Fix</button></div>`);
@@ -228,6 +235,147 @@ function renderHome() {
   const recent = sorted(entries).slice(0, 6);
   $('#recentList').innerHTML = recent.length ? recent.map(entryRow).join('')
     : `<li class="empty">No entries yet.<br>Tap <strong>+</strong> to log your first income, expense or trip.</li>`;
+}
+
+// ---------- EMAILED RECEIPTS (freelancer) ----------
+let inboxOpen = '';          // item whose "attach to an expense" list is showing
+const inboxUrls = {};        // storage path → download URL
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function ensureReceiptCode() {
+  if (profile.receiptCode) return profile.receiptCode;
+  const r = crypto.getRandomValues(new Uint32Array(6));
+  const code = [...r].map(n => CODE_CHARS[n % CODE_CHARS.length]).join('');
+  profile.receiptCode = code;
+  cloud.saveProfile(me.uid, { receiptCode: code }).catch(err => toast(errMsg(err)));
+  return code;
+}
+const personalReceiptsEmail = () => receiptsEmail().replace('@', '+' + ensureReceiptCode() + '@');
+function matchScore(it, e) {
+  let s = 0;
+  if (it.amount && e.amount === it.amount) s += 50;
+  else if (it.amount && Math.abs(e.amount - it.amount) <= Math.max(100, it.amount * 0.05)) s += 15;
+  if (it.date && e.date) {
+    const d = Math.abs(new Date(e.date + 'T00:00') - new Date(it.date + 'T00:00')) / 864e5;
+    s += d <= 1 ? 25 : d <= 4 ? 15 : d <= 14 ? 6 : 0;
+  }
+  const v = lc(it.vendor), ev = lc(e.vendor);
+  if (v && ev && (ev.includes(v) || v.includes(ev))) s += 30;
+  if (!e.receipts?.length) s += 5;
+  return s;
+}
+const inboxMatches = it => entries.filter(e => e.type === 'expense').map(e => ({ e, s: matchScore(it, e) }))
+  .filter(x => x.s >= 15).sort((a, b) => b.s - a.s || b.e.date.localeCompare(a.e.date)).slice(0, 6).map(x => x.e);
+function renderInbox() {
+  const list = [...inbox].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const addr = receiptsEmail();
+  $('#inboxHelp').innerHTML = addr
+    ? `Receipts you forward to <strong>${esc(addr)}</strong> land here. Check the details, then make a new expense or attach the receipt to one you already logged.`
+    : '';
+  $('#inboxList').innerHTML = list.length ? list.map(it => {
+    const files = (it.receipts || []).map(r =>
+      `<button class="chip" data-ib-file="${esc(r.path)}" data-type="${esc(r.type)}">${r.type === 'application/pdf' ? '📄' : '🖼️'} ${esc(r.name || 'Receipt')}</button>`).join('');
+    let more = '';
+    if (inboxOpen === it.id) {
+      const m = inboxMatches(it);
+      more = `<div class="ib-matches"><p class="muted small">Tap the expense this receipt belongs to:</p>${m.length
+        ? `<ul class="entry-list">${m.map(e => `<li class="entry expense" data-ib-attach="${esc(it.id)}" data-eid="${e.id}">
+            <div class="e-main"><div class="e-title">${esc(e.vendor || e.category)}</div>
+            <div class="e-sub">${esc(prettyDate(e.date))} · ${esc(e.category)} ${e.receipts?.length ? `<span class="tag">📎 ${e.receipts.length}</span>` : '<span class="tag warn">no receipt</span>'}</div></div>
+            <div class="e-amt">−${fmt(e.amount)}</div></li>`).join('')}</ul>`
+        : '<p class="muted">No expenses look like a match. Use <strong>New expense</strong> instead.</p>'}</div>`;
+    }
+    const sub = [it.date ? prettyDate(it.date) : '', it.subject && it.subject !== it.vendor ? it.subject : ''].filter(Boolean).join(' · ');
+    return `<li class="card inbox-item">
+      <div class="ib-head"><div class="e-main"><div class="e-title">${esc(it.vendor || it.subject || 'Emailed receipt')}</div><div class="e-sub">${esc(sub)}</div></div>
+        <div class="e-amt">${it.amount ? fmt(it.amount) : '<span class="muted small">no amount found</span>'}</div></div>
+      <div class="ib-files">${files}<button class="link ib-dismiss" data-ib-dismiss="${esc(it.id)}">Dismiss</button></div>
+      <div class="actions">
+        <button class="btn primary small" data-ib-new="${esc(it.id)}">New expense</button>
+        <button class="btn small" data-ib-match="${esc(it.id)}">${inboxOpen === it.id ? 'Hide matches' : 'Attach to expense'}</button>
+      </div>${more}</li>`;
+  }).join('') : '<li class="empty">No emailed receipts waiting.</li>';
+  for (const it of list) for (const r of it.receipts || []) if (!(r.path in inboxUrls)) {
+    inboxUrls[r.path] = '';
+    cloud.receiptUrl(r.path).then(u => { inboxUrls[r.path] = u; }).catch(err => console.warn(err));
+  }
+}
+function openInboxFile(path, type) {
+  const u = inboxUrls[path];
+  if (!u) return toast('Still loading. Try again in a moment.');
+  if (type === 'application/pdf') return window.open(u, '_blank');
+  $('#viewerImg').src = u; $('#viewer').hidden = false;
+}
+function newExpenseFromInbox(id) {
+  const it = inbox.find(x => x.id === id); if (!it) return;
+  openEditor(null, { type: 'expense', amount: it.amount, vendor: it.vendor, date: it.date, receipts: it.receipts, inboxId: it.id });
+}
+function attachInbox(id, eid) {
+  const it = inbox.find(x => x.id === id), e = entries.find(x => x.id === eid);
+  if (!it || !e) return;
+  const ne = { ...structuredClone(e), receipts: [...(e.receipts || []), ...(it.receipts || [])], updatedAt: Date.now(), updatedBy: me.uid };
+  cloud.putEntry(ledgerId, ne).catch(err => toast('Not saved: ' + errMsg(err), 5000));
+  entries = entries.map(x => (x.id === eid ? ne : x));
+  inbox = inbox.filter(x => x.id !== id); inboxOpen = '';
+  cloud.deleteInboxItem(me.uid, id).catch(err => toast(errMsg(err)));
+  render();
+  toast(`Receipt attached to ${e.vendor || e.category}`);
+}
+function dismissInbox(id) {
+  const it = inbox.find(x => x.id === id); if (!it) return;
+  if (!confirm('Dismiss this emailed receipt? Its saved copy will be deleted.')) return;
+  for (const r of it.receipts || []) cloud.deleteReceipt(r.path);
+  inbox = inbox.filter(x => x.id !== id);
+  cloud.deleteInboxItem(me.uid, id).catch(err => toast(errMsg(err)));
+  render();
+}
+function renderEmailCard() {
+  const addr = receiptsEmail();
+  $('#emailCard').hidden = !addr;
+  if (!addr) return;
+  const personal = personalReceiptsEmail();
+  $('#emailAddrs').innerHTML = `
+    <p class="small">From <strong>${esc(me.email)}</strong>, forward receipts to:</p>
+    <div class="addr-row"><code>${esc(addr).replace(/@/, '<wbr>@')}</code><button class="btn small" data-copy="${esc(addr)}">Copy</button></div>
+    <p class="small">From any other email, use your personal address:</p>
+    <div class="addr-row"><code>${esc(personal).replace(/([+@])/g, '<wbr>$1')}</code><button class="btn small" data-copy="${esc(personal)}">Copy</button></div>
+    <p class="muted small">Tip: save these in your contacts as “Receipts” so they're quick to pick when you forward.</p>
+    ${DEMO ? '<button class="btn small" data-demo-email>Demo: pretend a receipt arrived</button>' : ''}`;
+}
+
+// ---------- WELCOME TOUR (freelancer) ----------
+function runTour() {
+  if (role !== 'freelancer') return;
+  if (currentView !== 'home') show('home');
+  startTour({
+    name: (profile.name || '').trim().split(/\s+/)[0],
+    email: me.email,
+    receiptsEmail: receiptsEmail(),
+    personalEmail: receiptsEmail() ? personalReceiptsEmail() : '',
+    homeAddr: homeAddr(),
+    starred: starred(),
+    cats: EXPENSE_CATS,
+    currentView: () => currentView,
+    show,
+    editorOpen: () => !!ed,
+    openExpense: () => openEditor(null, { type: 'expense', noFocus: true }),
+    closeEditor,
+    copy: copyText,
+    toast,
+    saveHome(a) {
+      ledger = { ...ledger, homeAddr: a }; profile = { ...profile, homeAddr: a };
+      cloud.saveProfile(me.uid, { homeAddr: a }).catch(err => toast(errMsg(err)));
+    },
+    saveStars(list) {
+      const s = new Set(list), ordered = EXPENSE_CATS.filter(c => s.has(c));
+      ledger = { ...ledger, starredCats: ordered }; profile = { ...profile, starredCats: ordered };
+      cloud.saveProfile(me.uid, { starredCats: ordered }).catch(err => toast(errMsg(err)));
+    },
+    done() {
+      profile = { ...profile, tourDone: true };
+      cloud.saveProfile(me.uid, { tourDone: true }).catch(err => console.warn(err));
+      render();
+    },
+  });
 }
 
 // ---------- ENTRIES ----------
@@ -318,14 +466,14 @@ let lastType = 'expense';
 async function openEditor(id, preset = {}) {
   const mode = role === 'accountant' ? 'review' : 'own';
   if (mode === 'own' && !id && !navigator.onLine) toast('You\'re offline. Entries will sync later. Receipts need a connection.', 3500);
-  const base = { id: uid(), type: preset.type || lastType, date: preset.date || today(), tags: [], receipts: [], status: 'final' };
+  const base = { id: uid(), type: preset.type || lastType, date: preset.date || today(), tags: [], receipts: preset.receipts ? structuredClone(preset.receipts) : [], vendor: preset.vendor || '', status: 'final' };
   const src = id ? entries.find(x => x.id === id) : null;
   if (id && !src) return;
   const e = src ? structuredClone(src) : base;
   ed = { e, orig: src ? structuredClone(src) : null, isNew: !id, mode, existing: [], added: [], removed: [],
-    tags: new Set(e.tags || []), legMiles: e.legMiles || null, roundTrip: src ? !!e.roundTrip : true };
+    tags: new Set(e.tags || []), legMiles: e.legMiles || null, roundTrip: src ? !!e.roundTrip : true, inboxId: preset.inboxId || '' };
   $('#sheetTitle').textContent = mode === 'review' ? 'Review entry' : id ? 'Edit entry' : 'New entry';
-  $('#eAmount').value = id ? (e.type === 'trip' ? e.miles : (e.amount / 100).toFixed(2)) : '';
+  $('#eAmount').value = id ? (e.type === 'trip' ? e.miles : (e.amount / 100).toFixed(2)) : preset.amount ? (preset.amount / 100).toFixed(2) : '';
   $('#eDate').value = e.date;
   $('#eClient').value = e.client || '';
   $('#eVia').value = e.via || '';
@@ -348,7 +496,7 @@ async function openEditor(id, preset = {}) {
   $('#sheet').hidden = false;
   $('#sheet').scrollTop = 0;
   document.body.classList.add('noscroll');
-  if (ed.isNew && e.type !== 'trip') setTimeout(() => $('#eAmount').focus(), 80);
+  if (ed.isNew && e.type !== 'trip' && !preset.noFocus) setTimeout(() => $('#eAmount').focus(), 80);
   const mine = ed;
   for (const r of e.receipts || []) {
     try { const url = await cloud.receiptUrl(r.path); if (ed !== mine) return; ed.existing.push({ ...r, url }); renderReceiptGrid(); }
@@ -655,6 +803,7 @@ async function commitEntry(action) {
   e.updatedAt = now;
   e.updatedBy = me.uid;
   cloud.putEntry(ledgerId, e).catch(err => toast('Not saved: ' + errMsg(err), 5000));
+  if (ed.inboxId) { const iid = ed.inboxId; inbox = inbox.filter(x => x.id !== iid); cloud.deleteInboxItem(me.uid, iid).catch(err => console.warn(err)); }
   const i = entries.findIndex(x => x.id === e.id);
   if (i >= 0) entries[i] = e; else entries.push(e);
   lastType = e.type;
@@ -1005,6 +1154,7 @@ function renderSettings() {
   renderStarSettings();
   renderRates();
   if (role === 'accountant') { $('#myCodeBox2').innerHTML = codeBoxHtml(); return; }
+  renderEmailCard();
   renderMyInvites();
   const accts = profile.accountants || [];
   $('#acctList').innerHTML = accts.length
@@ -1193,7 +1343,7 @@ function teardown() {
   for (const k of Object.keys(unsubs)) { try { unsubs[k]?.(); } catch {} delete unsubs[k]; }
   closeEditor();
   me = profile = role = ledgerId = ledger = null;
-  entries = []; clients = []; sentInvites = []; myInvites = [];
+  entries = []; clients = []; sentInvites = []; myInvites = []; inbox = []; inboxOpen = '';
   document.body.classList.remove('role-freelancer', 'role-accountant');
 }
 function startRole(r) {
@@ -1205,6 +1355,9 @@ function startRole(r) {
     ledgerId = me.uid; ledger = profile;
     let first = true;
     unsubs.myInv = cloud.watchMyInvites(lc(me.email), (list, err) => { if (err) console.warn(err); myInvites = list; render(); });
+    unsubs.inbox = cloud.watchInbox(me.uid, (list, err) => { if (err) console.warn(err); inbox = list; render(); });
+    // The receipts mailbox finds your account by the email you sign in with.
+    if (profile.emailLc !== lc(me.email)) cloud.saveProfile(me.uid, { emailLc: lc(me.email) }).catch(err => console.warn(err));
     unsubs.entries = cloud.watchEntries(me.uid, (list, err) => {
       if (err) toast(errMsg(err));
       entries = list;
@@ -1213,6 +1366,7 @@ function startRole(r) {
     });
     show('home');
     if (pendingHash) { applyRequest(pendingHash, true); pendingHash = ''; }
+    else if (!profile.tourDone && (profile.createdAt || 0) > TOUR_SINCE) setTimeout(runTour, 500);
   } else {
     unsubs.clients = cloud.watchClients(me.uid, (list, err) => { if (err) console.warn(err); onClients(list); });
     unsubs.sentInv = cloud.watchSentInvites(me.uid, (list, err) => { if (err) console.warn(err); sentInvites = list; if (currentView === 'clients') renderClients(); });
@@ -1287,6 +1441,13 @@ function wire() {
     const di = t.closest('[data-decline-inv]'); if (di) return declineInvite(di.dataset.declineInv);
     const ci = t.closest('[data-cancel-inv]'); if (ci) return cloud.deleteInvite(ci.dataset.cancelInv).catch(err => toast(errMsg(err)));
     if (t.id === 'btnInvite') return sendInvite();
+    const cp = t.closest('[data-copy]'); if (cp) return copyText(cp.dataset.copy, 'Address copied');
+    if (t.closest('[data-demo-email]')) { cloud.demoEmailReceipt?.(me.uid); return toast('A pretend receipt arrived. See Home.'); }
+    const ibf = t.closest('[data-ib-file]'); if (ibf) return openInboxFile(ibf.dataset.ibFile, ibf.dataset.type);
+    const ibn = t.closest('[data-ib-new]'); if (ibn) return newExpenseFromInbox(ibn.dataset.ibNew);
+    const ibm = t.closest('[data-ib-match]'); if (ibm) { inboxOpen = inboxOpen === ibm.dataset.ibMatch ? '' : ibm.dataset.ibMatch; return renderInbox(); }
+    const iba = t.closest('[data-ib-attach]'); if (iba) return attachInbox(iba.dataset.ibAttach, iba.dataset.eid);
+    const ibd = t.closest('[data-ib-dismiss]'); if (ibd) return dismissInbox(ibd.dataset.ibDismiss);
     const ul = t.closest('[data-unlink]'); if (ul) return unlinkAccountant(ul.dataset.unlink);
     const rn = t.closest('[data-rename-tag]'); if (rn) return renameTag(rn.dataset.renameTag);
     const dt = t.closest('[data-del-tag]'); if (dt) return deleteTag(dt.dataset.delTag);
@@ -1405,6 +1566,7 @@ function wire() {
   $('#btnWipe').addEventListener('click', wipe);
   $('#inviteEmail').addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); sendInvite(); } });
   $('#starClient').addEventListener('change', ev => { selectClient(ev.target.value); renderSettings(); });
+  $('#btnTour').addEventListener('click', runTour);
   $('#btnSignOut').addEventListener('click', () => { if (confirm('Sign out?')) cloud.signOut(); });
   window.addEventListener('hashchange', handleHash);
 }

@@ -91,6 +91,12 @@
     </div>
   </section>
 
+  <!-- EMAILED RECEIPTS (freelancer) -->
+  <section id="view-inbox" class="view">
+    <p class="muted" id="inboxHelp"></p>
+    <ul class="inbox-list" id="inboxList"></ul>
+  </section>
+
   <!-- YEAR AT A GLANCE (freelancer) -->
   <section id="view-year" class="view">
     <div class="year-row"><select id="homeYear" aria-label="Year"></select></div>
@@ -234,6 +240,12 @@
       <div class="code-box" id="myCodeBox2"></div>
     </div>
 
+    <div class="card f-only" id="emailCard" hidden>
+      <h3>Email receipts</h3>
+      <p class="muted">Got a receipt by email? Forward it here. It shows up on your Home screen within about 5 minutes, ready to match to an expense.</p>
+      <div id="emailAddrs"></div>
+    </div>
+
     <div class="card f-only">
       <h3>Tags</h3>
       <p class="muted">Tags help group anything, such as a client, a trip or a job. You can add several to one entry.</p>
@@ -284,6 +296,7 @@
     </div>
 
     <div class="actions">
+      <button class="btn f-only" id="btnTour">Take the tour again</button>
       <button class="btn" id="btnSignOut">Sign out</button>
       <button class="btn danger f-only" id="btnWipe">Delete all my entries</button>
     </div>
